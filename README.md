@@ -55,6 +55,19 @@ You can check your device's detected CPU worker pool, GPU acceleration mode, and
 
 ---
 
+## Hosting on GitHub Pages
+
+This repository includes an automatic GitHub Actions workflow (`.github/workflows/deploy-pages.yml`) that builds the offline PWA with the repository subpath automatically:
+
+1. Push the repository to GitHub (branch `main`).
+2. In your GitHub repo, open **Settings → Pages**.
+3. Under **Build and deployment → Source**, choose **GitHub Actions**.
+4. Push a commit (or click **Actions → Deploy Simple Chess to GitHub Pages → Run workflow**).
+5. Once the workflow finishes, your live mobile-ready URL will be:
+   `https://<your-username>.github.io/<your-repo-name>/`
+
+---
+
 ## Local Development
 
 ### Prerequisites
