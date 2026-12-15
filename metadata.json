@@ -1,0 +1,6 @@
+{
+  "name": "Ascent Chess",
+  "description": "An adaptive chess opponent that continuously raises its strength in real time and across multiple games with independent player profiles.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
