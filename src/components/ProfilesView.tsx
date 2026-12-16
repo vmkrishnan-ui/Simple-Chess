@@ -2,6 +2,7 @@ import React, { useState } from 'react';
 import { Check, Pencil, Plus, Trash2, User } from 'lucide-react';
 import { getChallengeStageLabel } from '../engine/adaptiveSystem';
 import type { PlayerProfile } from '../types/chess';
+import { getProfileInitials } from '../utils/chessHelpers';
 
 interface ProfilesViewProps {
   profiles: PlayerProfile[];
@@ -11,13 +12,6 @@ interface ProfilesViewProps {
   onRenameProfile: (profileId: string, newName: string) => void;
   onDeleteProfile: (profileId: string) => void;
   onReturnToBoard: () => void;
-}
-
-function getInitials(name: string): string {
-  const parts = name.trim().split(/\s+/).filter(Boolean);
-  if (parts.length === 0) return 'P';
-  if (parts.length === 1) return parts[0].slice(0, 2).toUpperCase();
-  return `${parts[0][0]}${parts[1][0]}`.toUpperCase();
 }
 
 function formatRelativeDate(ts: number): string {
@@ -69,12 +63,12 @@ export const ProfilesView: React.FC<ProfilesViewProps> = ({
   return (
     <div className="max-w-5xl mx-auto px-4 sm:px-6 py-8 sm:py-10 space-y-10">
       {/* Header */}
-      <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-4 border-b border-white/8 pb-6">
+      <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-4 border-b border-slate-300/10 pb-6">
         <div>
-          <h1 className="font-display text-3xl sm:text-4xl font-semibold tracking-tight text-[#FBF8F1]">
+          <h1 className="font-display text-3xl sm:text-4xl font-semibold tracking-tight text-[#F8FAFC]">
             Player Profiles
           </h1>
-          <p className="mt-2 text-sm text-[#9DA3AE] max-w-2xl">
+          <p className="mt-2 text-sm text-[#94A3B8] max-w-2xl">
             Each player keeps an independent multi-game difficulty curve, skill breakdown, match
             history, and saved board state. Switch anytime without losing progress.
           </p>
@@ -82,20 +76,20 @@ export const ProfilesView: React.FC<ProfilesViewProps> = ({
         <button
           type="button"
           onClick={onReturnToBoard}
-          className="px-4 py-2 text-sm font-medium text-[#EDEBE6] border border-white/15 rounded-lg hover:bg-white/5 transition-colors whitespace-nowrap shrink-0 self-start sm:self-auto"
+          className="px-4 py-2 text-sm font-medium text-[#E2E8F0] border border-slate-300/15 rounded-lg hover:bg-white/5 transition-colors whitespace-nowrap shrink-0 self-start sm:self-auto"
         >
           Back to Board
         </button>
       </div>
 
       {/* Create New Profile Bar */}
-      <section className="bg-[#1B1E23] border border-white/8 rounded-xl p-6">
+      <section className="bg-[#171E29] border border-slate-300/10 rounded-xl p-6">
         <div className="flex flex-col md:flex-row md:items-center justify-between gap-5">
           <div>
-            <h2 className="font-display text-xl font-semibold text-[#FBF8F1]">
+            <h2 className="font-display text-xl font-semibold text-[#F8FAFC]">
               Create New Player Profile
             </h2>
-            <p className="mt-1 text-xs text-[#8C939E]">
+            <p className="mt-1 text-xs text-[#94A3B8]">
               Starts fresh at 650 Foundation and builds its own adaptive progression across games.
             </p>
           </div>
@@ -113,12 +107,12 @@ export const ProfilesView: React.FC<ProfilesViewProps> = ({
               onChange={(e) => setNewName(e.target.value)}
               placeholder="Enter player name"
               maxLength={28}
-              className="px-3.5 py-2 text-sm bg-[#131518] border border-white/12 rounded-lg text-[#FBF8F1] placeholder:text-[#6F7682] focus:outline-none focus:border-[#D4A048] sm:w-60"
+              className="px-3.5 py-2 text-sm bg-[#111722] border border-slate-300/15 rounded-lg text-[#F8FAFC] placeholder:text-[#64748B] focus:outline-none focus:border-[#F59E0B] sm:w-60"
             />
             <button
               type="submit"
               disabled={!newName.trim()}
-              className="inline-flex items-center justify-center gap-1.5 px-4 py-2 text-sm font-semibold text-[#14171A] bg-[#D4A048] rounded-lg hover:bg-[#DFB05C] transition-colors disabled:opacity-40 disabled:pointer-events-none whitespace-nowrap shrink-0"
+              className="inline-flex items-center justify-center gap-1.5 px-4 py-2 text-sm font-semibold text-[#0B0F17] bg-[#F59E0B] rounded-lg hover:bg-[#FBBF24] transition-colors disabled:opacity-40 disabled:pointer-events-none whitespace-nowrap shrink-0"
             >
               <Plus className="w-4 h-4" />
               New Profile
@@ -130,15 +124,15 @@ export const ProfilesView: React.FC<ProfilesViewProps> = ({
       {/* Player Roster */}
       <section className="space-y-4">
         <div className="flex items-baseline justify-between gap-4">
-          <h2 className="font-display text-xl font-semibold text-[#FBF8F1]">
+          <h2 className="font-display text-xl font-semibold text-[#F8FAFC]">
             Saved Players
           </h2>
-          <span className="text-xs font-mono tabular-nums text-[#8C939E]">
+          <span className="text-xs font-mono tabular-nums text-[#94A3B8]">
             {profiles.length} {profiles.length === 1 ? 'profile' : 'profiles'} stored locally
           </span>
         </div>
 
-        <div className="divide-y divide-white/8 border border-white/8 rounded-xl bg-[#1B1E23] overflow-hidden">
+        <div className="divide-y divide-slate-300/10 border border-slate-300/10 rounded-xl bg-[#171E29] overflow-hidden">
           {profiles.map((player) => {
             const isActive = player.id === activeProfileId;
             const careerGrowth = player.stats.careerRating - player.stats.startingRating;
@@ -153,17 +147,17 @@ export const ProfilesView: React.FC<ProfilesViewProps> = ({
               <div
                 key={player.id}
                 className={`p-5 sm:p-6 flex flex-col lg:flex-row lg:items-center justify-between gap-5 transition-colors ${
-                  isActive ? 'bg-white/[0.025]' : 'hover:bg-white/[0.015]'
+                  isActive ? 'bg-[#1F2837]/60' : 'hover:bg-white/[0.02]'
                 }`}
               >
                 {/* Left: Identity & Multi-Game Stats */}
                 <div className="flex items-start gap-4 min-w-0">
                   <div
-                    className="w-11 h-11 rounded-lg flex items-center justify-center font-mono text-sm font-semibold text-[#14171A] shrink-0"
+                    className="w-11 h-11 rounded-lg flex items-center justify-center font-mono text-sm font-semibold text-[#0B0F17] shrink-0"
                     style={{ backgroundColor: player.accentColor }}
                     aria-hidden="true"
                   >
-                    {getInitials(player.name)}
+                    {getProfileInitials(player.name)}
                   </div>
 
                   <div className="min-w-0 flex-1">
@@ -181,11 +175,11 @@ export const ProfilesView: React.FC<ProfilesViewProps> = ({
                           onChange={(e) => setEditingName(e.target.value)}
                           maxLength={28}
                           autoFocus
-                          className="px-2.5 py-1 text-sm bg-[#131518] border border-[#D4A048] rounded text-[#FBF8F1] focus:outline-none w-48"
+                          className="px-2.5 py-1 text-sm bg-[#111722] border border-[#F59E0B] rounded text-[#F8FAFC] focus:outline-none w-48"
                         />
                         <button
                           type="submit"
-                          className="p-1.5 text-[#4EA874] hover:text-[#66C28D]"
+                          className="p-1.5 text-[#10B981] hover:text-[#34D399]"
                           aria-label="Save name"
                         >
                           <Check className="w-4 h-4" />
@@ -193,49 +187,49 @@ export const ProfilesView: React.FC<ProfilesViewProps> = ({
                       </form>
                     ) : (
                       <div className="flex items-baseline gap-2.5 flex-wrap">
-                        <h3 className="text-base font-semibold text-[#FBF8F1] truncate">
+                        <h3 className="text-base font-semibold text-[#F8FAFC] truncate">
                           {player.name}
                         </h3>
                         {isActive && (
-                          <span className="text-xs font-medium text-[#D4A048]">
+                          <span className="text-xs font-medium text-[#F59E0B]">
                             Active Player
                           </span>
                         )}
-                        <span className="text-xs text-[#6F7682]" aria-hidden="true">
+                        <span className="text-xs text-[#64748B]" aria-hidden="true">
                           ·
                         </span>
-                        <span className="text-xs text-[#8C939E]">
+                        <span className="text-xs text-[#94A3B8]">
                           Last played {formatRelativeDate(player.lastPlayedAt)}
                         </span>
                       </div>
                     )}
 
-                    <div className="mt-2 flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-[#9DA3AE] font-mono tabular-nums">
+                    <div className="mt-2 flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-[#94A3B8] font-mono tabular-nums">
                       <span>
                         Career{' '}
-                        <strong className="text-[#FBF8F1] font-semibold">
+                        <strong className="text-[#F8FAFC] font-semibold">
                           {player.stats.careerRating}
                         </strong>{' '}
                         <span
                           className={
                             careerGrowth > 0
-                              ? 'text-[#4EA874]'
+                              ? 'text-[#10B981]'
                               : careerGrowth < 0
-                                ? 'text-[#D66353]'
-                                : 'text-[#8C939E]'
+                                ? 'text-[#EF4444]'
+                                : 'text-[#94A3B8]'
                           }
                         >
                           ({careerGrowth >= 0 ? '+' : ''}
                           {careerGrowth})
                         </span>
                       </span>
-                      <span className="text-[#4B515C]" aria-hidden="true">
+                      <span className="text-[#475569]" aria-hidden="true">
                         /
                       </span>
-                      <span className="font-sans text-[#C6CBD3]">
+                      <span className="font-sans text-[#CBD5E1]">
                         {getChallengeStageLabel(player.stats.careerRating)}
                       </span>
-                      <span className="text-[#4B515C]" aria-hidden="true">
+                      <span className="text-[#475569]" aria-hidden="true">
                         /
                       </span>
                       <span>
@@ -243,17 +237,17 @@ export const ProfilesView: React.FC<ProfilesViewProps> = ({
                         {player.stats.totalGamesPlayed === 1 ? 'game' : 'games'} ({player.stats.wins}–
                         {player.stats.draws}–{player.stats.losses})
                       </span>
-                      <span className="text-[#4B515C]" aria-hidden="true">
+                      <span className="text-[#475569]" aria-hidden="true">
                         /
                       </span>
                       <span>{player.stats.rollingAccuracy}% acc.</span>
                     </div>
 
                     {hasOngoingBoard && (
-                      <p className="mt-1.5 text-xs text-[#8C939E]">
+                      <p className="mt-1.5 text-xs text-[#94A3B8]">
                         Saved game in progress · Move{' '}
                         {Math.ceil(player.activeGame!.moves.length / 2)} · Live strength{' '}
-                        <span className="font-mono tabular-nums text-[#D4A048]">
+                        <span className="font-mono tabular-nums text-[#F59E0B]">
                           {player.stats.challengeRating}
                         </span>
                       </p>
@@ -267,7 +261,7 @@ export const ProfilesView: React.FC<ProfilesViewProps> = ({
                     <button
                       type="button"
                       onClick={onReturnToBoard}
-                      className="px-4 py-2 text-xs font-semibold text-[#14171A] bg-[#D4A048] rounded-lg hover:bg-[#DFB05C] transition-colors whitespace-nowrap"
+                      className="px-4 py-2 text-xs font-semibold text-[#0B0F17] bg-[#F59E0B] rounded-lg hover:bg-[#FBBF24] transition-colors whitespace-nowrap"
                     >
                       Continue Playing
                     </button>
@@ -275,7 +269,7 @@ export const ProfilesView: React.FC<ProfilesViewProps> = ({
                     <button
                       type="button"
                       onClick={() => onSelectProfile(player.id)}
-                      className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-medium text-[#FBF8F1] border border-white/15 rounded-lg hover:bg-white/6 transition-colors whitespace-nowrap"
+                      className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-medium text-[#F8FAFC] border border-slate-300/15 rounded-lg hover:bg-white/6 transition-colors whitespace-nowrap"
                     >
                       <User className="w-3.5 h-3.5" />
                       Switch & Play
@@ -287,7 +281,7 @@ export const ProfilesView: React.FC<ProfilesViewProps> = ({
                       type="button"
                       onClick={() => startEditing(player)}
                       aria-label={`Rename ${player.name}`}
-                      className="p-2 text-[#8C939E] hover:text-[#FBF8F1] hover:bg-white/5 rounded-lg transition-colors"
+                      className="p-2 text-[#94A3B8] hover:text-[#F8FAFC] hover:bg-white/5 rounded-lg transition-colors"
                       title="Rename profile"
                     >
                       <Pencil className="w-3.5 h-3.5" />
@@ -303,7 +297,7 @@ export const ProfilesView: React.FC<ProfilesViewProps> = ({
                           setEditingId(null);
                         }}
                         aria-label={`Delete ${player.name}`}
-                        className="p-2 text-[#8C939E] hover:text-[#D66353] hover:bg-white/5 rounded-lg transition-colors"
+                        className="p-2 text-[#94A3B8] hover:text-[#EF4444] hover:bg-white/5 rounded-lg transition-colors"
                         title="Delete profile"
                       >
                         <Trash2 className="w-3.5 h-3.5" />
@@ -316,14 +310,14 @@ export const ProfilesView: React.FC<ProfilesViewProps> = ({
                             setDeletingId(null);
                             onDeleteProfile(player.id);
                           }}
-                          className="px-2.5 py-1.5 bg-[#D66353] text-[#14171A] font-semibold rounded-md hover:bg-[#e17464] transition-colors whitespace-nowrap"
+                          className="px-2.5 py-1.5 bg-[#EF4444] text-[#0B0F17] font-semibold rounded-md hover:bg-[#F87171] transition-colors whitespace-nowrap"
                         >
                           Delete
                         </button>
                         <button
                           type="button"
                           onClick={() => setDeletingId(null)}
-                          className="px-2 py-1.5 text-[#9DA3AE] hover:text-[#EDEBE6] whitespace-nowrap"
+                          className="px-2 py-1.5 text-[#94A3B8] hover:text-[#E2E8F0] whitespace-nowrap"
                         >
                           Cancel
                         </button>

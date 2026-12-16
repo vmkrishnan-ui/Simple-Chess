@@ -200,7 +200,7 @@ export function evaluatePositionWhite(chess: Chess): number {
   if (chess.isCheckmate()) {
     return chess.turn() === 'w' ? -MATE_SCORE : MATE_SCORE;
   }
-  if (chess.isDraw() || chess.isStalemate() || chess.isThreefoldRepetition() || chess.isInsufficientMaterial()) {
+  if (chess.isDraw()) {
     return 0;
   }
 
@@ -335,7 +335,7 @@ function negamax(
   if (chess.isCheckmate()) {
     return -(MATE_SCORE - plyFromRoot);
   }
-  if (chess.isDraw() || chess.isStalemate() || chess.isThreefoldRepetition() || chess.isInsufficientMaterial()) {
+  if (chess.isDraw()) {
     return 0;
   }
 
@@ -369,19 +369,17 @@ interface ScoredCandidate {
   score: number;
 }
 
-function searchAllRootMoves(
+function runIterativeDeepeningRootSearch(
   chess: Chess,
+  orderedMoves: Move[],
   targetDepth: number,
   maxQDepth: number,
   timeBudgetMs: number,
   maxNodes: number
 ): { candidates: ScoredCandidate[]; depthReached: number; nodes: number } {
-  const legalMoves = chess.moves({ verbose: true });
-  if (legalMoves.length === 0) {
+  if (orderedMoves.length === 0) {
     return { candidates: [], depthReached: 0, nodes: 0 };
   }
-
-  legalMoves.sort((a, b) => scoreMoveOrdering(b) - scoreMoveOrdering(a));
 
   const start = Date.now();
   const ctx: SearchContext = {
@@ -392,7 +390,7 @@ function searchAllRootMoves(
     aborted: false,
   };
 
-  let completedCandidates: ScoredCandidate[] = legalMoves.map((move) => {
+  let completedCandidates: ScoredCandidate[] = orderedMoves.map((move) => {
     chess.move(move);
     const score = -evaluateSideToMove(chess);
     chess.undo();
@@ -404,10 +402,9 @@ function searchAllRootMoves(
   for (let d = 1; d <= targetDepth; d++) {
     const passResults: ScoredCandidate[] = [];
     let passAborted = false;
+    const passOrder = completedCandidates.map((c) => c.move);
 
-    const ordered = completedCandidates.map((c) => c.move);
-
-    for (const move of ordered) {
+    for (const move of passOrder) {
       chess.move(move);
       const score = -negamax(chess, d - 1, -MATE_SCORE - 100, MATE_SCORE + 100, 1, ctx);
       chess.undo();
@@ -419,7 +416,7 @@ function searchAllRootMoves(
       passResults.push({ move, score });
     }
 
-    if (!passAborted && passResults.length === legalMoves.length) {
+    if (!passAborted && passResults.length === orderedMoves.length) {
       passResults.sort((a, b) => b.score - a.score);
       completedCandidates = passResults;
       depthReached = d;
@@ -437,7 +434,26 @@ function searchAllRootMoves(
   };
 }
 
-function getSearchProfileForRating(challengeRating: number) {
+function searchAllRootMoves(
+  chess: Chess,
+  targetDepth: number,
+  maxQDepth: number,
+  timeBudgetMs: number,
+  maxNodes: number
+): { candidates: ScoredCandidate[]; depthReached: number; nodes: number } {
+  const legalMoves = chess.moves({ verbose: true });
+  legalMoves.sort((a, b) => scoreMoveOrdering(b) - scoreMoveOrdering(a));
+  return runIterativeDeepeningRootSearch(
+    chess,
+    legalMoves,
+    targetDepth,
+    maxQDepth,
+    timeBudgetMs,
+    maxNodes
+  );
+}
+
+export function getSearchProfileForRating(challengeRating: number) {
   const clampedRating = Math.max(550, Math.min(2400, challengeRating));
   if (clampedRating >= 1750) {
     return { targetDepth: 4, maxQDepth: 6, timeBudgetMs: 750, maxNodes: 65000 };
@@ -452,6 +468,11 @@ function getSearchProfileForRating(challengeRating: number) {
     return { targetDepth: 2, maxQDepth: 1, timeBudgetMs: 220, maxNodes: 10000 };
   }
   return { targetDepth: 1, maxQDepth: 0, timeBudgetMs: 150, maxNodes: 4000 };
+}
+
+export function getRatingTemperatureCp(challengeRating: number): number {
+  const clampedRating = Math.max(550, Math.min(2400, challengeRating));
+  return Math.max(5, 240 * Math.exp(-(clampedRating - 600) / 410));
 }
 
 export function tryOpeningBookMove(
@@ -514,51 +535,15 @@ export function evaluateRootMoveSubset(
 
   const { targetDepth, maxQDepth, timeBudgetMs, maxNodes } =
     getSearchProfileForRating(challengeRating);
-  const start = Date.now();
-  const ctx: SearchContext = {
-    nodes: 0,
-    maxNodes,
-    deadline: start + timeBudgetMs,
-    maxQDepth,
-    aborted: false,
-  };
-
-  let completedCandidates: ScoredCandidate[] = legalMoves.map((move) => {
-    chess.move(move);
-    const score = -evaluateSideToMove(chess);
-    chess.undo();
-    return { move, score };
-  });
-  completedCandidates.sort((a, b) => b.score - a.score);
-  let depthReached = 1;
-
-  for (let d = 1; d <= targetDepth; d++) {
-    const passResults: ScoredCandidate[] = [];
-    let passAborted = false;
-    const ordered = completedCandidates.map((c) => c.move);
-
-    for (const move of ordered) {
-      chess.move(move);
-      const score = -negamax(chess, d - 1, -MATE_SCORE - 100, MATE_SCORE + 100, 1, ctx);
-      chess.undo();
-
-      if (ctx.aborted) {
-        passAborted = true;
-        break;
-      }
-      passResults.push({ move, score });
-    }
-
-    if (!passAborted && passResults.length === legalMoves.length) {
-      passResults.sort((a, b) => b.score - a.score);
-      completedCandidates = passResults;
-      depthReached = d;
-    } else {
-      break;
-    }
-
-    if (Date.now() - start > timeBudgetMs * 0.65) break;
-  }
+  const { candidates: completedCandidates, depthReached, nodes } =
+    runIterativeDeepeningRootSearch(
+      chess,
+      legalMoves,
+      targetDepth,
+      maxQDepth,
+      timeBudgetMs,
+      maxNodes
+    );
 
   return {
     candidates: completedCandidates.map((c) => ({
@@ -569,7 +554,7 @@ export function evaluateRootMoveSubset(
       score: c.score,
     })),
     depthReached,
-    nodesSearched: ctx.nodes,
+    nodesSearched: nodes,
   };
 }
 
@@ -612,7 +597,7 @@ export function selectAdaptiveBotMoveFromCandidates(
     };
   }
 
-  const temperature = Math.max(5, 240 * Math.exp(-(clampedRating - 600) / 410));
+  const temperature = getRatingTemperatureCp(clampedRating);
   const maxAllowedDropCp = Math.max(25, Math.round(520 * Math.exp(-(clampedRating - 600) / 520)));
 
   const topScore = candidates[0].score;

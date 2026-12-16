@@ -9,9 +9,9 @@ interface ChessPieceProps {
 
 export const ChessPiece: React.FC<ChessPieceProps> = ({ type, color, className = 'w-full h-full' }) => {
   const isWhite = color === 'w';
-  const fill = isWhite ? '#FAF7F0' : '#1E1C1A';
-  const stroke = isWhite ? '#1A1816' : '#141210';
-  const innerStroke = isWhite ? '#1A1816' : '#E6E0D4';
+  const fill = isWhite ? '#F5EAD4' : '#1E293B';
+  const stroke = isWhite ? '#293548' : '#0F172A';
+  const innerStroke = isWhite ? '#475569' : '#CBD5E1';
 
   return (
     <svg
@@ -20,8 +20,8 @@ export const ChessPiece: React.FC<ChessPieceProps> = ({ type, color, className =
       aria-hidden="true"
       style={{
         filter: isWhite
-          ? 'drop-shadow(0 1.5px 1.5px rgba(0, 0, 0, 0.28))'
-          : 'drop-shadow(0 1.5px 1.5px rgba(0, 0, 0, 0.35))',
+          ? 'drop-shadow(0 2px 2.5px rgba(15, 23, 42, 0.28))'
+          : 'drop-shadow(0 2px 3px rgba(2, 6, 23, 0.42))',
       }}
     >
       {type === 'p' && (

@@ -17,11 +17,11 @@ const MAX_RATING = 2300;
 const MAX_TIMELINE_POINTS = 140;
 
 export const PROFILE_ACCENTS = [
-  '#D4A048', // Burnished brass
-  '#4EA874', // Tournament sage
-  '#7D9BC1', // Steel slate
-  '#C87D65', // Warm walnut clay
-  '#A78BB8', // Muted plum
+  '#F59E0B', // Luminous Amber
+  '#10B981', // Tournament Emerald
+  '#38BDF8', // Sky Cobalt
+  '#F97316', // Warm Coral
+  '#A78BFA', // Soft Violet
 ];
 
 export function createInitialAdaptiveStats(): AdaptiveProfile {
@@ -228,12 +228,10 @@ export function addNewPlayerProfile(
   accentColor?: string
 ): ProfilesStore {
   const newProfile = createPlayerProfileObject(name, store.profiles.length, accentColor);
-  const next: ProfilesStore = {
+  return {
     activeProfileId: newProfile.id,
     profiles: [newProfile, ...store.profiles],
   };
-  saveProfilesStore(next);
-  return next;
 }
 
 export function updateProfileInStore(
@@ -241,24 +239,10 @@ export function updateProfileInStore(
   profileId: string,
   updater: (profile: PlayerProfile) => PlayerProfile
 ): ProfilesStore {
-  const next: ProfilesStore = {
+  return {
     ...store,
     profiles: store.profiles.map((p) => (p.id === profileId ? updater(p) : p)),
   };
-  saveProfilesStore(next);
-  return next;
-}
-
-export function saveActiveGameSnapshot(
-  store: ProfilesStore,
-  profileId: string,
-  activeGame: SavedActiveGame
-): ProfilesStore {
-  return updateProfileInStore(store, profileId, (p) => ({
-    ...p,
-    lastPlayedAt: Date.now(),
-    activeGame,
-  }));
 }
 
 export function renamePlayerProfile(
@@ -288,12 +272,10 @@ export function deletePlayerProfile(store: ProfilesStore, profileId: string): Pr
   const remaining = store.profiles.filter((p) => p.id !== profileId);
   const nextActiveId =
     store.activeProfileId === profileId ? remaining[0].id : store.activeProfileId;
-  const next: ProfilesStore = {
+  return {
     activeProfileId: nextActiveId,
     profiles: remaining,
   };
-  saveProfilesStore(next);
-  return next;
 }
 
 /**

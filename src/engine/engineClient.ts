@@ -24,6 +24,7 @@ class ChessEngineClient {
   private pending = new Map<
     number,
     {
+      worker: Worker | null;
       resolve: (res: EngineWorkerResponse) => void;
       reject: (err: Error) => void;
     }
@@ -55,8 +56,14 @@ class ChessEngineClient {
           }
         };
         w.onerror = () => {
-          // Remove failed worker gracefully; remaining pool or main-thread fallback handles future work
+          // Remove failed worker gracefully and reject any in-flight work assigned to it
           this.workers = this.workers.filter((item) => item !== w);
+          for (const [reqId, entry] of this.pending.entries()) {
+            if (entry.worker === w) {
+              this.pending.delete(reqId);
+              entry.reject(new Error('Engine worker error'));
+            }
+          }
         };
         this.workers.push(w);
       } catch {
@@ -101,7 +108,7 @@ class ChessEngineClient {
     }
 
     return new Promise((resolve, reject) => {
-      this.pending.set(id, { resolve, reject });
+      this.pending.set(id, { worker, resolve, reject });
       worker.postMessage({ ...req, id } as EngineWorkerRequest);
     });
   }
@@ -210,6 +217,14 @@ class ChessEngineClient {
         minDepth = Math.min(minDepth, r.subsetResult.depthReached);
         totalNodes += r.subsetResult.nodesSearched;
       }
+    }
+
+    if (mergedCandidates.length === 0) {
+      return computeAdaptiveBotMove(
+        params.fen,
+        params.challengeRating,
+        params.moveHistorySan
+      );
     }
 
     return selectAdaptiveBotMoveFromCandidates(

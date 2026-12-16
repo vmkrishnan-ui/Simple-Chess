@@ -10,8 +10,8 @@
   html,
   body {
     font-family: var(--font-sans);
-    background-color: #131518;
-    color: #EDEBE6;
+    background-color: #0F141C;
+    color: #E2E8F0;
     font-feature-settings: "cv02", "cv03", "cv04", "cv11";
   }
 
@@ -36,12 +36,12 @@
 }
 
 ::-webkit-scrollbar-thumb {
-  background: rgba(255, 255, 255, 0.12);
+  background: rgba(148, 163, 184, 0.18);
   border-radius: 3px;
 }
 
 ::-webkit-scrollbar-thumb:hover {
-  background: rgba(255, 255, 255, 0.22);
+  background: rgba(148, 163, 184, 0.32);
 }
 
 @media (prefers-reduced-motion: reduce) {

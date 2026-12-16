@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { useId } from 'react';
 import type { RatingPoint } from '../types/chess';
 
 interface SparklineChartProps {
@@ -14,6 +14,7 @@ export const SparklineChart: React.FC<SparklineChartProps> = ({
   detailed = false,
   showSecondaryLine = false,
 }) => {
+  const gradientId = useId();
   const safePoints =
     points.length >= 2
       ? points
@@ -85,20 +86,14 @@ export const SparklineChart: React.FC<SparklineChartProps> = ({
       aria-label="Real-time challenge rating progression curve"
     >
       <defs>
-        <linearGradient
-          id={detailed ? 'curveFillDetailed' : 'curveFillCompact'}
-          x1="0"
-          y1="0"
-          x2="0"
-          y2="1"
-        >
-          <stop offset="0%" stopColor="#D4A048" stopOpacity="0.24" />
-          <stop offset="100%" stopColor="#D4A048" stopOpacity="0.0" />
+        <linearGradient id={gradientId} x1="0" y1="0" x2="0" y2="1">
+          <stop offset="0%" stopColor="#F59E0B" stopOpacity="0.24" />
+          <stop offset="100%" stopColor="#F59E0B" stopOpacity="0.0" />
         </linearGradient>
       </defs>
 
       {detailed && (
-        <g className="font-mono text-[11px] fill-[#8C939E]">
+        <g className="font-mono text-[11px] fill-[#94A3B8]">
           {[
             { val: maxVal, y: padY },
             { val: midVal, y: padY + innerH / 2 },
@@ -110,7 +105,7 @@ export const SparklineChart: React.FC<SparklineChartProps> = ({
                 y1={tick.y}
                 x2={width - padX}
                 y2={tick.y}
-                stroke="rgba(255,255,255,0.07)"
+                stroke="rgba(148,163,184,0.12)"
                 strokeDasharray="3 4"
               />
               <text x={padX - 8} y={tick.y + 4} textAnchor="end">
@@ -121,28 +116,25 @@ export const SparklineChart: React.FC<SparklineChartProps> = ({
         </g>
       )}
 
-      <path
-        d={areaPath}
-        fill={`url(#${detailed ? 'curveFillDetailed' : 'curveFillCompact'})`}
-      />
+      <path d={areaPath} fill={`url(#${gradientId})`} />
 
       {secondaryPath && (
         <path
           d={secondaryPath}
           fill="none"
-          stroke="#4EA874"
-          strokeWidth={1.6}
+          stroke="#10B981"
+          strokeWidth={1.7}
           strokeDasharray="4 4"
           strokeLinecap="round"
           strokeLinejoin="round"
-          opacity={0.78}
+          opacity={0.82}
         />
       )}
 
       <path
         d={linePath}
         fill="none"
-        stroke="#D4A048"
+        stroke="#F59E0B"
         strokeWidth={detailed ? 2.4 : 2}
         strokeLinecap="round"
         strokeLinejoin="round"
@@ -156,8 +148,8 @@ export const SparklineChart: React.FC<SparklineChartProps> = ({
             cx={c.x}
             cy={c.y}
             r={idx === coords.length - 1 ? 4.5 : 2.6}
-            fill={idx === coords.length - 1 ? '#FBF8F1' : '#D4A048'}
-            stroke="#D4A048"
+            fill={idx === coords.length - 1 ? '#F8FAFC' : '#F59E0B'}
+            stroke="#F59E0B"
             strokeWidth={idx === coords.length - 1 ? 2 : 1}
           />
         ))}
@@ -167,14 +159,14 @@ export const SparklineChart: React.FC<SparklineChartProps> = ({
           cx={last.x}
           cy={last.y}
           r={detailed ? 4.5 : 3.2}
-          fill="#FBF8F1"
-          stroke="#D4A048"
+          fill="#F8FAFC"
+          stroke="#F59E0B"
           strokeWidth={2}
         />
       )}
 
       {detailed && (
-        <g className="font-mono text-[11px] fill-[#8C939E]">
+        <g className="font-mono text-[11px] fill-[#94A3B8]">
           <text x={padX} y={height - 3} textAnchor="start">
             {safePoints[0].label}
           </text>

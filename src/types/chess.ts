@@ -117,7 +117,7 @@ export interface SavedActiveGame {
   playerColor: PieceColor;
   orientation: PieceColor;
   moves: MoveRecord[];
-  evalCpWhite: number;
+  evalCpWhite?: number;
   gameStartRating: number;
   peakInGameRating: number;
   sessionSparkline: RatingPoint[];

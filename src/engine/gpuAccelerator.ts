@@ -250,6 +250,11 @@ class LocalGPUAccelerator {
       return null;
     }
 
+    let boardBuf: MinimalGPUBuffer | null = null;
+    let scoreBuf: MinimalGPUBuffer | null = null;
+    let readBuf: MinimalGPUBuffer | null = null;
+    let paramsBuf: MinimalGPUBuffer | null = null;
+
     try {
       const chess = new Chess(fen);
       const sideSign = chess.turn() === 'w' ? 1 : -1;
@@ -272,7 +277,7 @@ class LocalGPUAccelerator {
         chess.undo();
       }
 
-      const boardBuf = this.device.createBuffer({
+      boardBuf = this.device.createBuffer({
         size: packed.byteLength,
         usage: GPUBufferUsage.STORAGE,
         mappedAtCreation: true,
@@ -281,17 +286,17 @@ class LocalGPUAccelerator {
       boardBuf.unmap();
 
       const scoreByteSize = count * 4;
-      const scoreBuf = this.device.createBuffer({
+      scoreBuf = this.device.createBuffer({
         size: scoreByteSize,
         usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_SRC,
       });
 
-      const readBuf = this.device.createBuffer({
+      readBuf = this.device.createBuffer({
         size: scoreByteSize,
         usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ,
       });
 
-      const paramsBuf = this.device.createBuffer({
+      paramsBuf = this.device.createBuffer({
         size: 16,
         usage: GPUBufferUsage.UNIFORM,
         mappedAtCreation: true,
@@ -323,14 +328,14 @@ class LocalGPUAccelerator {
       const out = Array.from(new Int32Array(readBuf.getMappedRange().slice(0)));
       readBuf.unmap();
 
-      boardBuf.destroy();
-      scoreBuf.destroy();
-      readBuf.destroy();
-      paramsBuf.destroy();
-
       return out;
     } catch {
       return null;
+    } finally {
+      boardBuf?.destroy();
+      scoreBuf?.destroy();
+      readBuf?.destroy();
+      paramsBuf?.destroy();
     }
   }
 }
