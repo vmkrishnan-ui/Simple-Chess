@@ -9,10 +9,12 @@ import { GameOverModal } from './components/GameOverModal';
 import { HowItAdaptsView } from './components/HowItAdaptsView';
 import { OfflineIndicator } from './components/OfflineIndicator';
 import { PlayerStrip } from './components/PlayerStrip';
+import { PracticeDrillView } from './components/PracticeDrillView';
 import { ProfilesView } from './components/ProfilesView';
 import { ProgressView } from './components/ProgressView';
 import {
   addNewPlayerProfile,
+  applyDrillOutcomeToProfile,
   applyRealTimeMoveAdaptation,
   deletePlayerProfile,
   finalizeGameInProfile,
@@ -28,6 +30,7 @@ import {
 import { evaluatePositionWhite } from './engine/chessEngine';
 import { engineClient } from './engine/engineClient';
 import { gpuAccelerator } from './engine/gpuAccelerator';
+import { getDueDrills, type Sm2Grade } from './engine/spacedRepetition';
 import type {
   GamePhaseState,
   GameSummary,
@@ -481,6 +484,13 @@ export default function App() {
           playerEvalCp,
           moveNumber,
           remainingPiecesCount: totalPieces,
+          fenBefore,
+          playerColor,
+          playedSan: applied.san,
+          bestMoveSan: analysis.bestMoveSan,
+          bestMoveFrom: analysis.bestMoveFrom,
+          bestMoveTo: analysis.bestMoveTo,
+          coachTip: analysis.coachTip,
         });
 
         updatedRating = nextProfile.challengeRating;
@@ -630,6 +640,17 @@ export default function App() {
     loadBoardIntoView(freshBoard, resetPlayer);
   }, [loadBoardIntoView]);
 
+  const handleRecordDrillResult = useCallback((drillId: string, grade: Sm2Grade) => {
+    setProfilesStore((prev) => {
+      const targetId = prev.activeProfileId;
+      return updateProfileInStore(prev, targetId, (p) => ({
+        ...p,
+        lastPlayedAt: Date.now(),
+        stats: applyDrillOutcomeToProfile(p.stats, drillId, grade),
+      }));
+    });
+  }, []);
+
   const handleRetryLastMove = useCallback(() => {
     if (gameState !== 'PLAYING' || moves.length === 0) return;
 
@@ -734,6 +755,7 @@ export default function App() {
   const inGameDelta = profile.challengeRating - gameStartRating;
   const careerClimbTotal = profile.careerRating - profile.startingRating;
   const stageLabel = getChallengeStageLabel(profile.challengeRating);
+  const dueDrillsCount = useMemo(() => getDueDrills(profile.reviewQueue).length, [profile.reviewQueue]);
   const topColor: PieceColor = orientation === 'w' ? 'b' : 'w';
   const bottomColor: PieceColor = orientation;
   const isPlayerOnBottom = bottomColor === playerColor;
@@ -791,12 +813,26 @@ export default function App() {
     <div className="min-h-screen bg-[#0F141C] text-[#E2E8F0] flex flex-col">
       <AppHeader
         activeTab={activeTab}
+        dueDrillsCount={dueDrillsCount}
         onSelectTab={setActiveTab}
         onOpenNewGame={() => setEntryHistory(['select_profile'])}
       />
 
       {/* Main Content Workspace */}
       <main className="flex-1">
+        {activeTab === 'drills' && (
+          <PracticeDrillView
+            player={activePlayer}
+            boardMode={boardMode}
+            onChangeBoardMode={(mode) => {
+              setBoardMode(mode);
+              if (mode === '3d') setReset3DCameraTick((t) => t + 1);
+            }}
+            onRecordDrillResult={handleRecordDrillResult}
+            onReturnToBoard={() => setActiveTab('play')}
+          />
+        )}
+
         {activeTab === 'profiles' && (
           <ProfilesView
             profiles={profilesStore.profiles}
@@ -814,6 +850,7 @@ export default function App() {
             player={activePlayer}
             onResetProfile={handleResetActiveProfile}
             onOpenProfiles={() => setActiveTab('profiles')}
+            onOpenDrills={() => setActiveTab('drills')}
             onReturnToBoard={() => setActiveTab('play')}
           />
         )}
@@ -1025,6 +1062,7 @@ export default function App() {
                 profilesCount={profilesStore.profiles.length}
                 inGameDelta={inGameDelta}
                 careerClimbTotal={careerClimbTotal}
+                dueDrillsCount={dueDrillsCount}
                 sessionSparkline={sessionSparkline}
                 moves={moves}
                 viewPly={viewPly}
@@ -1032,6 +1070,7 @@ export default function App() {
                 inspectedArrowPly={inspectedArrow?.ply ?? null}
                 canRetry={canRetry}
                 onOpenProfiles={() => setActiveTab('profiles')}
+                onOpenDrills={() => setActiveTab('drills')}
                 onToggleBetterArrow={handleToggleBetterArrow}
                 onRetryLastMove={handleRetryLastMove}
                 onStepPrevious={handleStepPrevious}

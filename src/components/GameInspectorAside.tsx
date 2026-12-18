@@ -1,5 +1,6 @@
 import React, { useEffect, useMemo, useRef } from 'react';
 import { ChevronLeft, ChevronRight, Compass } from 'lucide-react';
+import { getZpdStatusLabel } from '../engine/adaptiveSystem';
 import type { MoveRecord, PlayerProfile, RatingPoint } from '../types/chess';
 import { qualityStyle } from '../utils/chessHelpers';
 import { SparklineChart } from './SparklineChart';
@@ -9,6 +10,7 @@ interface GameInspectorAsideProps {
   profilesCount: number;
   inGameDelta: number;
   careerClimbTotal: number;
+  dueDrillsCount?: number;
   sessionSparkline: RatingPoint[];
   moves: MoveRecord[];
   viewPly: number | null;
@@ -16,6 +18,7 @@ interface GameInspectorAsideProps {
   inspectedArrowPly: number | null;
   canRetry: boolean;
   onOpenProfiles: () => void;
+  onOpenDrills?: () => void;
   onToggleBetterArrow: () => void;
   onRetryLastMove: () => void;
   onStepPrevious: () => void;
@@ -28,6 +31,7 @@ export const GameInspectorAside: React.FC<GameInspectorAsideProps> = ({
   profilesCount,
   inGameDelta,
   careerClimbTotal,
+  dueDrillsCount = 0,
   sessionSparkline,
   moves,
   viewPly,
@@ -35,6 +39,7 @@ export const GameInspectorAside: React.FC<GameInspectorAsideProps> = ({
   inspectedArrowPly,
   canRetry,
   onOpenProfiles,
+  onOpenDrills,
   onToggleBetterArrow,
   onRetryLastMove,
   onStepPrevious,
@@ -114,8 +119,32 @@ export const GameInspectorAside: React.FC<GameInspectorAsideProps> = ({
             {profile.totalGamesPlayed === 1 ? 'game' : 'games'}
           </span>
           <span aria-hidden="true">·</span>
-          <span className="font-mono">Floor {profile.careerFloor}</span>
+          <span
+            className={`font-medium ${
+              profile.zpdZone === 'optimal_zpd'
+                ? 'text-[#10B981]'
+                : profile.zpdZone === 'accelerating'
+                  ? 'text-[#F59E0B]'
+                  : 'text-[#94A3B8]'
+            }`}
+          >
+            {getZpdStatusLabel(profile.zpdZone)}
+          </span>
+          <span aria-hidden="true">·</span>
+          <span className="font-mono">±{Math.round(profile.ratingDeviation)} RD</span>
         </div>
+
+        {dueDrillsCount > 0 && onOpenDrills && (
+          <div className="mt-2.5">
+            <button
+              type="button"
+              onClick={onOpenDrills}
+              className="text-xs font-medium text-[#F59E0B] hover:text-[#FBBF24] transition-colors"
+            >
+              {dueDrillsCount} spaced recall {dueDrillsCount === 1 ? 'drill' : 'drills'} due →
+            </button>
+          </div>
+        )}
 
         <div className="mt-4">
           <SparklineChart points={sessionSparkline} height={54} />

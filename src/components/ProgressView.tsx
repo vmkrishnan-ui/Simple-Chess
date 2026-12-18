@@ -1,6 +1,7 @@
 import React, { useMemo, useState } from 'react';
 import { RotateCcw, Users } from 'lucide-react';
-import { getChallengeStageLabel } from '../engine/adaptiveSystem';
+import { getChallengeStageLabel, getZpdStatusLabel } from '../engine/adaptiveSystem';
+import { getDueDrills } from '../engine/spacedRepetition';
 import type { PlayerProfile, RatingPoint } from '../types/chess';
 import { SparklineChart } from './SparklineChart';
 
@@ -8,6 +9,7 @@ interface ProgressViewProps {
   player: PlayerProfile;
   onResetProfile: () => void;
   onOpenProfiles: () => void;
+  onOpenDrills?: () => void;
   onReturnToBoard: () => void;
 }
 
@@ -15,6 +17,7 @@ export const ProgressView: React.FC<ProgressViewProps> = ({
   player,
   onResetProfile,
   onOpenProfiles,
+  onOpenDrills,
   onReturnToBoard,
 }) => {
   const [confirmingReset, setConfirmingReset] = useState(false);
@@ -22,6 +25,11 @@ export const ProgressView: React.FC<ProgressViewProps> = ({
 
   const profile = player.stats;
   const careerClimb = profile.careerRating - profile.startingRating;
+  const dueDrillsCount = useMemo(() => getDueDrills(profile.reviewQueue).length, [profile.reviewQueue]);
+  const masteredDrillsCount = useMemo(
+    () => profile.reviewQueue.filter((item) => item.repetitions >= 2).length,
+    [profile.reviewQueue]
+  );
 
   const multiGamePoints: RatingPoint[] = useMemo(
     () =>
@@ -115,25 +123,36 @@ export const ProgressView: React.FC<ProgressViewProps> = ({
             </span>
           </p>
           <p className="mt-1 text-xs text-[#94A3B8] tabular-nums">
-            {getChallengeStageLabel(profile.challengeRating)} · Floor {profile.careerFloor}
+            {getChallengeStageLabel(profile.challengeRating)} · ±{Math.round(profile.ratingDeviation)} RD
           </p>
         </div>
         <div>
-          <p className="text-xs text-[#94A3B8]">Rolling Accuracy</p>
+          <p className="text-xs text-[#94A3B8]">ZPD Accuracy Band</p>
           <p className="mt-1.5 font-mono text-3xl font-semibold tabular-nums text-[#F8FAFC]">
             {profile.rollingAccuracy}%
           </p>
-          <p className="mt-1 text-xs text-[#94A3B8] tabular-nums">
-            {profile.totalMovesPlayed} moves · Avg {profile.rollingCpl} cp loss
+          <p className="mt-1 text-xs text-[#10B981] tabular-nums">
+            {getZpdStatusLabel(profile.zpdZone)}
           </p>
         </div>
         <div>
-          <p className="text-xs text-[#94A3B8]">Completed Record</p>
+          <p className="text-xs text-[#94A3B8]">Record &amp; Recall Drills</p>
           <p className="mt-1.5 font-mono text-3xl font-semibold tabular-nums text-[#F8FAFC]">
             {profile.wins}–{profile.draws}–{profile.losses}
           </p>
           <p className="mt-1 text-xs text-[#94A3B8] tabular-nums">
-            Win streak {profile.currentStreak}
+            {masteredDrillsCount} mastered ·{' '}
+            {dueDrillsCount > 0 && onOpenDrills ? (
+              <button
+                type="button"
+                onClick={onOpenDrills}
+                className="text-[#F59E0B] hover:text-[#FBBF24] font-medium transition-colors"
+              >
+                {dueDrillsCount} due →
+              </button>
+            ) : (
+              <span>{dueDrillsCount} due</span>
+            )}
           </p>
         </div>
       </div>

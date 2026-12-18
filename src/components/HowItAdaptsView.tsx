@@ -1,5 +1,5 @@
 import React from 'react';
-import { getChallengeStageLabel } from '../engine/adaptiveSystem';
+import { getChallengeStageLabel, getZpdStatusLabel } from '../engine/adaptiveSystem';
 import { getRatingTemperatureCp, getSearchProfileForRating } from '../engine/chessEngine';
 import type { LocalComputeCapabilities, PlayerProfile } from '../types/chess';
 import { PWAInstallButton } from './PWAInstallButton';
@@ -61,9 +61,12 @@ export const HowItAdaptsView: React.FC<HowItAdaptsViewProps> = ({
         </p>
         <div className="mt-4 grid grid-cols-1 sm:grid-cols-4 gap-6">
           <div>
-            <p className="text-xs text-[#94A3B8]">Career Baseline</p>
+            <p className="text-xs text-[#94A3B8]">CAT Rating &amp; Uncertainty</p>
             <p className="mt-1 font-mono text-2xl font-semibold tabular-nums text-[#F8FAFC]">
               {profile.careerRating}
+              <span className="text-sm font-normal text-[#94A3B8] ml-1.5">
+                ±{Math.round(profile.ratingDeviation)} RD
+              </span>
             </p>
             <p className="mt-1 text-xs text-[#F59E0B]">
               Across {profile.totalGamesPlayed}{' '}
@@ -71,12 +74,12 @@ export const HowItAdaptsView: React.FC<HowItAdaptsViewProps> = ({
             </p>
           </div>
           <div>
-            <p className="text-xs text-[#94A3B8]">Live Strength</p>
+            <p className="text-xs text-[#94A3B8]">Live ZPD Target</p>
             <p className="mt-1 font-mono text-2xl font-semibold tabular-nums text-[#F8FAFC]">
               {profile.challengeRating}
             </p>
             <p className="mt-1 text-xs text-[#94A3B8]">
-              {getChallengeStageLabel(profile.challengeRating)} · Floor {profile.careerFloor}
+              {getChallengeStageLabel(profile.challengeRating)} · {getZpdStatusLabel(profile.zpdZone)}
             </p>
           </div>
           <div>
@@ -144,48 +147,48 @@ export const HowItAdaptsView: React.FC<HowItAdaptsViewProps> = ({
       <div className="space-y-8">
         <article className="border-b border-slate-300/10 pb-7">
           <h2 className="font-display text-xl font-semibold text-[#F8FAFC]">
-            01. Live Strength Surge Within Every Game
+            01. Zone of Proximal Development &amp; the 85% Optimal Rule
           </h2>
           <p className="mt-2 text-sm text-[#CBD5E1] leading-relaxed max-w-3xl">
-            After each move you make, the engine measures centipawn loss against the strongest
-            tactical reply. Accurate play and growing material advantages immediately add an in-game
-            rating surge — so if you take control in the opening, the opponent tightens its search
-            and fights back harder in the middlegame.
+            Research on skill acquisition shows learning accelerates fastest when success hovers
+            around 82–85% accuracy. Instead of pushing blindly upward every move, Simple Chess
+            steers live opponent strength to keep you in the 72–86% ZPD band — accelerating when
+            you exceed 86% and easing gently if repeated blunders drop you below 72%.
           </p>
         </article>
 
         <article className="border-b border-slate-300/10 pb-7">
           <h2 className="font-display text-xl font-semibold text-[#F8FAFC]">
-            02. Permanent Career Growth Across Multiple Games
+            02. Bayesian CAT Uncertainty Calibration (±RD)
           </h2>
           <p className="mt-2 text-sm text-[#CBD5E1] leading-relaxed max-w-3xl">
-            Every completed match permanently consolidates part of your in-game surge, multi-game
-            experience, accuracy, and win streaks into your Career Baseline and Career Floor. Even
-            after tough losses, your floor keeps stepping higher across games so each new match
-            starts stronger than where you began weeks ago.
+            Inspired by Computerized Adaptive Testing and Glicko rating deviation, each profile
+            tracks an explicit uncertainty interval (RD). New or inconsistent profiles calibrate in
+            larger steps to find their true level quickly; as evidence accumulates, your baseline
+            stabilizes against lucky streaks or isolated slips.
           </p>
         </article>
 
         <article className="border-b border-slate-300/10 pb-7">
           <h2 className="font-display text-xl font-semibold text-[#F8FAFC]">
-            03. Dedicated Profiles for Every Player
+            03. SM-2 Spaced Retrieval Practice (Recall Drills)
           </h2>
           <p className="mt-2 text-sm text-[#CBD5E1] leading-relaxed max-w-3xl">
-            Every player profile stores its own Career Baseline, live board state, match archive,
-            and skill dimensions independently. Switching between players preserves mid-game boards
-            and keeps each person&apos;s long-term improvement curve completely separate.
+            Significant live-game errors (75+ centipawn loss) are automatically saved to your
+            profile&apos;s Recall Drills queue. Solving the position from memory triggers SM-2
+            spaced scheduling (1 day → 3 days → expanding ease intervals) and reinforces your
+            opening, tactical, or endgame skill dimensions.
           </p>
         </article>
 
         <article>
           <h2 className="font-display text-xl font-semibold text-[#F8FAFC]">
-            04. Runs 100% Offline on Your Device
+            04. 100% Offline, Multi-Profile Execution
           </h2>
           <p className="mt-2 text-sm text-[#CBD5E1] leading-relaxed max-w-3xl">
-            Install Simple Chess once on Windows, macOS, Linux, Android, or iOS to play without an
-            internet connection. Candidate moves are pre-scored in parallel using your device&apos;s
-            GPU when WebGPU is available, then searched across a multi-core local CPU Web Worker
-            pool so the board stays responsive even on mobile devices.
+            Every player profile keeps its own Career Baseline, Rating Deviation, Recall Drills
+            queue, and mid-game board offline on your device. Candidate moves are pre-scored in
+            parallel with WebGPU when available and searched across a local Web Worker pool.
           </p>
         </article>
       </div>

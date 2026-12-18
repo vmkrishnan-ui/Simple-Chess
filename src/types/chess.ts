@@ -2,6 +2,30 @@ export type PieceColor = 'w' | 'b';
 export type PieceType = 'p' | 'n' | 'b' | 'r' | 'q' | 'k';
 export type GamePhaseState = 'PLAYING' | 'GAME_OVER';
 export type MoveQuality = 'best' | 'strong' | 'inaccuracy' | 'mistake' | 'blunder';
+export type ZpdZone = 'consolidating' | 'optimal_zpd' | 'accelerating';
+export type SkillPhase = 'opening' | 'tactics' | 'endgame';
+
+export interface MistakeDrillItem {
+  id: string;
+  fenBefore: string;
+  playerColor: PieceColor;
+  moveNumber: number;
+  playedSan: string;
+  bestSan: string;
+  bestFrom: string;
+  bestTo: string;
+  cpl: number;
+  coachTip: string;
+  phase: SkillPhase;
+  createdAt: number;
+  easeFactor: number;
+  intervalDays: number;
+  repetitions: number;
+  nextReviewAt: number;
+  lastReviewedAt?: number;
+  attempts: number;
+  solvedCount: number;
+}
 
 export interface MoveRecord {
   id: string;
@@ -96,6 +120,10 @@ export interface AdaptiveProfile {
   inGameDelta: number;
   /** Effective live rating right now (careerRating + inGameDelta) */
   challengeRating: number;
+  /** CAT/Glicko-style uncertainty (rating deviation) calibrating adaptation speed */
+  ratingDeviation: number;
+  /** Current Zone of Proximal Development band relative to ~82% mastery target */
+  zpdZone: ZpdZone;
   /** Highest real-time strength ever faced by this player */
   peakRating: number;
   totalMovesPlayed: number;
@@ -110,6 +138,8 @@ export interface AdaptiveProfile {
   ratingTimeline: RatingPoint[];
   gameProgressionTimeline: GameProgressionPoint[];
   gameHistory: GameSummary[];
+  /** SM-2 spaced repetition retrieval queue built from significant mistakes */
+  reviewQueue: MistakeDrillItem[];
 }
 
 export interface SavedActiveGame {

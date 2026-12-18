@@ -1,16 +1,18 @@
 import React from 'react';
 import { PWAInstallButton } from './PWAInstallButton';
 
-export type ActiveTab = 'play' | 'progress' | 'profiles' | 'how';
+export type ActiveTab = 'play' | 'drills' | 'progress' | 'profiles' | 'how';
 
 interface AppHeaderProps {
   activeTab: ActiveTab;
+  dueDrillsCount?: number;
   onSelectTab: (tab: ActiveTab) => void;
   onOpenNewGame: () => void;
 }
 
 const NAV_TABS: Array<{ id: ActiveTab; label: string }> = [
   { id: 'play', label: 'Play' },
+  { id: 'drills', label: 'Recall Drills' },
   { id: 'progress', label: 'Progress' },
   { id: 'profiles', label: 'Profiles' },
   { id: 'how', label: 'How It Adapts' },
@@ -18,6 +20,7 @@ const NAV_TABS: Array<{ id: ActiveTab; label: string }> = [
 
 export const AppHeader: React.FC<AppHeaderProps> = ({
   activeTab,
+  dueDrillsCount = 0,
   onSelectTab,
   onOpenNewGame,
 }) => {
@@ -53,6 +56,10 @@ export const AppHeader: React.FC<AppHeaderProps> = ({
         >
           {NAV_TABS.map((item) => {
             const isActive = activeTab === item.id;
+            const label =
+              item.id === 'drills' && dueDrillsCount > 0
+                ? `${item.label} (${dueDrillsCount})`
+                : item.label;
             return (
               <button
                 key={item.id}
@@ -64,7 +71,7 @@ export const AppHeader: React.FC<AppHeaderProps> = ({
                     : 'text-[#94A3B8] border-transparent hover:text-[#E2E8F0]'
                 }`}
               >
-                {item.label}
+                {label}
               </button>
             );
           })}
