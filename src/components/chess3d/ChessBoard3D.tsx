@@ -286,7 +286,7 @@ export const ChessBoard3D: React.FC<ChessBoard3DProps> = ({
     renderer.toneMappingExposure = 1.08;
     renderer.setPixelRatio(isSoftwareGl ? 1 : Math.min(window.devicePixelRatio || 1, 2));
     renderer.shadowMap.enabled = true;
-    renderer.shadowMap.type = isSoftwareGl ? THREE.BasicShadowMap : THREE.PCFSoftShadowMap;
+    renderer.shadowMap.type = isSoftwareGl ? THREE.BasicShadowMap : THREE.PCFShadowMap;
 
     const initialW = Math.max(container.clientWidth, 240);
     const initialH = Math.max(container.clientHeight, 240);
@@ -366,6 +366,7 @@ export const ChessBoard3D: React.FC<ChessBoard3DProps> = ({
     keyLight.shadow.camera.bottom = -5.6;
     keyLight.shadow.bias = -0.0004;
     keyLight.shadow.normalBias = 0.02;
+    keyLight.shadow.radius = 2;
     scene.add(keyLight);
 
     const rimLight = new THREE.DirectionalLight('#93C5FD', 0.82);

@@ -19,14 +19,14 @@ export const HowItAdaptsView: React.FC<HowItAdaptsViewProps> = ({
   const currentTemperature = Math.round(getRatingTemperatureCp(profile.challengeRating));
   const { targetDepth, maxQDepth } = getSearchProfileForRating(profile.challengeRating);
   const currentDepth =
-    targetDepth >= 4
-      ? '4 ply + deep tactical quiescence'
-      : targetDepth === 3
-        ? '3 ply + tactical capture quiescence'
-        : targetDepth === 2 && maxQDepth >= 3
-          ? '2 ply + selective capture lookahead'
-          : targetDepth === 2
-            ? '2 ply + immediate threat check'
+    targetDepth >= 5
+      ? '5 ply + deep tactical quiescence'
+      : targetDepth === 4
+        ? '4 ply + deep tactical quiescence'
+        : targetDepth === 3
+          ? '3 ply + tactical capture quiescence'
+          : targetDepth === 2 && maxQDepth >= 2
+            ? '2 ply + capture lookahead'
             : '1 ply foundation evaluation';
 
   return (
@@ -187,8 +187,8 @@ export const HowItAdaptsView: React.FC<HowItAdaptsViewProps> = ({
           </h2>
           <p className="mt-2 text-sm text-[#CBD5E1] leading-relaxed max-w-3xl">
             Every player profile keeps its own Career Baseline, Rating Deviation, Recall Drills
-            queue, and mid-game board offline on your device. Candidate moves are pre-scored in
-            parallel with WebGPU when available and searched across a local Web Worker pool.
+            queue, and mid-game board offline on your device. Engine search and move coaching run
+            concurrently in local Web Workers while Three.js hardware-renders the 3D board via WebGL2.
           </p>
         </article>
       </div>

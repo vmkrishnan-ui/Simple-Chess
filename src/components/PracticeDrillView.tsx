@@ -89,7 +89,7 @@ export const PracticeDrillView: React.FC<PracticeDrillViewProps> = ({
     const isExactBest =
       from === activeDrill.bestFrom &&
       to === activeDrill.bestTo &&
-      (!promotion || applied.san === activeDrill.bestSan);
+      (!applied.promotion || applied.san === activeDrill.bestSan);
 
     if (isExactBest) {
       const grade: Sm2Grade = hadWrongAttempt || showHint ? 3 : 5;

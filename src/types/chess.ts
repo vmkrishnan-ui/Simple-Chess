@@ -27,6 +27,26 @@ export interface MistakeDrillItem {
   solvedCount: number;
 }
 
+export interface PreMoveRollbackSnapshot {
+  careerFloor: number;
+  inGameDelta: number;
+  challengeRating: number;
+  ratingDeviation: number;
+  zpdZone: ZpdZone;
+  peakRating: number;
+  totalMovesPlayed: number;
+  rollingAccuracy: number;
+  rollingCpl: number;
+  skills: SkillDimensions;
+  prevTimelineLength: number;
+  evictedTimelineHead?: RatingPoint;
+  drillChange?:
+    | { type: 'inserted'; id: string }
+    | { type: 'updated'; previousItem: MistakeDrillItem };
+  prevPeakInGameRating: number;
+  prevSparklineLength: number;
+}
+
 export interface MoveRecord {
   id: string;
   ply: number;
@@ -50,6 +70,7 @@ export interface MoveRecord {
   coachTip?: string;
   challengeRatingAfter: number;
   ratingDelta: number;
+  rollbackSnapshot?: PreMoveRollbackSnapshot;
 }
 
 export interface TurningPoint {
@@ -166,6 +187,7 @@ export interface PlayerProfile {
 }
 
 export interface ProfilesStore {
+  schemaVersion?: number;
   activeProfileId: string;
   profiles: PlayerProfile[];
 }

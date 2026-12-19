@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useRef } from 'react';
-import { ChevronLeft, ChevronRight, Compass } from 'lucide-react';
+import { AlertTriangle, ChevronLeft, ChevronRight, Compass } from 'lucide-react';
 import { getZpdStatusLabel } from '../engine/adaptiveSystem';
 import type { MoveRecord, PlayerProfile, RatingPoint } from '../types/chess';
 import { qualityStyle } from '../utils/chessHelpers';
@@ -17,6 +17,8 @@ interface GameInspectorAsideProps {
   activeCoachedMove: MoveRecord | null;
   inspectedArrowPly: number | null;
   canRetry: boolean;
+  botError?: string | null;
+  onRetryBotMove?: () => void;
   onOpenProfiles: () => void;
   onOpenDrills?: () => void;
   onToggleBetterArrow: () => void;
@@ -38,6 +40,8 @@ export const GameInspectorAside: React.FC<GameInspectorAsideProps> = ({
   activeCoachedMove,
   inspectedArrowPly,
   canRetry,
+  botError = null,
+  onRetryBotMove,
   onOpenProfiles,
   onOpenDrills,
   onToggleBetterArrow,
@@ -153,6 +157,26 @@ export const GameInspectorAside: React.FC<GameInspectorAsideProps> = ({
 
       {/* Section 2: Live Move Coach */}
       <div className="p-5 sm:p-6 border-b border-slate-300/10">
+        {botError && (
+          <div
+            role="alert"
+            className="mb-4 rounded-lg border border-[#EF4444]/35 bg-[#EF4444]/10 px-3.5 py-2.5 flex items-center justify-between gap-3"
+          >
+            <div className="flex items-center gap-2 text-xs text-[#FCA5A5]">
+              <AlertTriangle className="w-3.5 h-3.5 text-[#EF4444] shrink-0" />
+              <span>{botError}</span>
+            </div>
+            {onRetryBotMove && (
+              <button
+                type="button"
+                onClick={onRetryBotMove}
+                className="px-2.5 py-1 text-xs font-semibold bg-[#EF4444] text-[#0B0F17] rounded-md hover:bg-[#F87171] transition-colors whitespace-nowrap shrink-0"
+              >
+                Retry
+              </button>
+            )}
+          </div>
+        )}
         {activeCoachedMove ? (
           <div>
             <div className="flex items-baseline justify-between gap-3">

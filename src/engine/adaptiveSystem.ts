@@ -6,6 +6,7 @@ import type {
   MoveRecord,
   PieceColor,
   PlayerProfile,
+  PreMoveRollbackSnapshot,
   ProfilesStore,
   SavedActiveGame,
   TurningPoint,
@@ -20,15 +21,23 @@ import {
 } from './spacedRepetition';
 
 const LEGACY_STORAGE_KEY = 'ascent_chess_profile_v1';
-const PROFILES_STORAGE_KEY = 'ascent_chess_profiles_v2';
-const INITIAL_RATING = 650;
-const MIN_RATING = 520;
-const MAX_RATING = 2300;
+export const PROFILES_STORAGE_KEY = 'ascent_chess_profiles_v2';
+export const CORRUPT_BACKUP_KEY = 'ascent_chess_profiles_corrupt_backup_v2';
+export const STORE_SCHEMA_VERSION = 2;
+export const INITIAL_RATING = 650;
+export const INITIAL_FLOOR = 580;
+export const MIN_RATING = 550;
+export const MAX_RATING = 2300;
 const MAX_TIMELINE_POINTS = 140;
 const INITIAL_RD = 140;
 const MIN_RD = 35;
 const MAX_RD = 150;
 export const ZPD_TARGET_ACCURACY = 82;
+
+export interface SaveStoreResult {
+  ok: boolean;
+  error?: string;
+}
 
 export const PROFILE_ACCENTS = [
   '#F59E0B', // Luminous Amber
@@ -59,7 +68,7 @@ export function createInitialAdaptiveStats(): AdaptiveProfile {
   return {
     careerRating: INITIAL_RATING,
     startingRating: INITIAL_RATING,
-    careerFloor: 620,
+    careerFloor: INITIAL_FLOOR,
     inGameDelta: 0,
     challengeRating: INITIAL_RATING,
     ratingDeviation: INITIAL_RD,
@@ -238,21 +247,61 @@ function normalizeAdaptiveStats(raw: Partial<AdaptiveProfile> & { experienceFloo
 }
 
 export function loadProfilesStore(): ProfilesStore {
+  if (typeof window === 'undefined' || !window.localStorage) {
+    const defaultProfile = createPlayerProfileObject('Player 1', 0);
+    return {
+      schemaVersion: STORE_SCHEMA_VERSION,
+      activeProfileId: defaultProfile.id,
+      profiles: [defaultProfile],
+    };
+  }
+
+  let rawV2: string | null = null;
   try {
-    const rawV2 = window.localStorage.getItem(PROFILES_STORAGE_KEY);
+    rawV2 = window.localStorage.getItem(PROFILES_STORAGE_KEY);
     if (rawV2) {
-      const parsed = JSON.parse(rawV2) as ProfilesStore;
+      const parsed = JSON.parse(rawV2) as Partial<ProfilesStore>;
       if (Array.isArray(parsed.profiles) && parsed.profiles.length > 0) {
-        const normalizedProfiles = parsed.profiles.map((p, idx) => ({
-          ...p,
-          accentColor: p.accentColor || PROFILE_ACCENTS[idx % PROFILE_ACCENTS.length],
-          stats: normalizeAdaptiveStats(p.stats),
-        }));
-        const hasActive = normalizedProfiles.some((p) => p.id === parsed.activeProfileId);
-        return {
-          activeProfileId: hasActive ? parsed.activeProfileId : normalizedProfiles[0].id,
-          profiles: normalizedProfiles,
-        };
+        const normalizedProfiles: PlayerProfile[] = [];
+        for (let idx = 0; idx < parsed.profiles.length; idx++) {
+          const rawProfile = parsed.profiles[idx];
+          if (!rawProfile || typeof rawProfile !== 'object') continue;
+          const id =
+            typeof rawProfile.id === 'string' && rawProfile.id.trim().length > 0
+              ? rawProfile.id
+              : makeProfileId();
+          const name =
+            typeof rawProfile.name === 'string' && rawProfile.name.trim().length > 0
+              ? rawProfile.name.trim()
+              : `Player ${idx + 1}`;
+          normalizedProfiles.push({
+            ...rawProfile,
+            id,
+            name,
+            accentColor: rawProfile.accentColor || PROFILE_ACCENTS[idx % PROFILE_ACCENTS.length],
+            createdAt: typeof rawProfile.createdAt === 'number' ? rawProfile.createdAt : Date.now(),
+            lastPlayedAt:
+              typeof rawProfile.lastPlayedAt === 'number' ? rawProfile.lastPlayedAt : Date.now(),
+            stats: normalizeAdaptiveStats(
+              rawProfile.stats && typeof rawProfile.stats === 'object' ? rawProfile.stats : {}
+            ),
+          });
+        }
+
+        if (normalizedProfiles.length > 0) {
+          const hasActive = normalizedProfiles.some((p) => p.id === parsed.activeProfileId);
+          return {
+            schemaVersion: STORE_SCHEMA_VERSION,
+            activeProfileId: hasActive ? parsed.activeProfileId! : normalizedProfiles[0].id,
+            profiles: normalizedProfiles,
+          };
+        }
+      }
+      // Existing rawV2 had invalid structure — preserve raw copy before resetting
+      try {
+        window.localStorage.setItem(CORRUPT_BACKUP_KEY, rawV2);
+      } catch {
+        // Ignore backup failure
       }
     }
 
@@ -263,6 +312,7 @@ export function loadProfilesStore(): ProfilesStore {
       const migrated = createPlayerProfileObject('Player 1', 0);
       migrated.stats = normalizeAdaptiveStats(legacy);
       const store: ProfilesStore = {
+        schemaVersion: STORE_SCHEMA_VERSION,
         activeProfileId: migrated.id,
         profiles: [migrated],
       };
@@ -270,11 +320,18 @@ export function loadProfilesStore(): ProfilesStore {
       return store;
     }
   } catch {
-    // Fallback cleanly to initial store
+    if (rawV2) {
+      try {
+        window.localStorage.setItem(CORRUPT_BACKUP_KEY, rawV2);
+      } catch {
+        // Ignore backup failure
+      }
+    }
   }
 
   const defaultProfile = createPlayerProfileObject('Player 1', 0);
   const initialStore: ProfilesStore = {
+    schemaVersion: STORE_SCHEMA_VERSION,
     activeProfileId: defaultProfile.id,
     profiles: [defaultProfile],
   };
@@ -282,11 +339,22 @@ export function loadProfilesStore(): ProfilesStore {
   return initialStore;
 }
 
-export function saveProfilesStore(store: ProfilesStore): void {
+export function saveProfilesStore(store: ProfilesStore): SaveStoreResult {
+  if (typeof window === 'undefined' || !window.localStorage) {
+    return { ok: true };
+  }
   try {
-    window.localStorage.setItem(PROFILES_STORAGE_KEY, JSON.stringify(store));
+    const payload: ProfilesStore = {
+      ...store,
+      schemaVersion: STORE_SCHEMA_VERSION,
+    };
+    window.localStorage.setItem(PROFILES_STORAGE_KEY, JSON.stringify(payload));
+    return { ok: true };
   } catch {
-    // Ignore storage quota errors cleanly
+    return {
+      ok: false,
+      error: 'Local browser storage is full or restricted. Recent changes may not persist.',
+    };
   }
 }
 
@@ -387,10 +455,31 @@ export function prepareStatsForNewGame(stats: AdaptiveProfile): AdaptiveProfile 
 }
 
 /**
+ * Computes a strictly monotonic Career Floor driven by demonstrated wins & verified
+ * skill milestones rather than raw game count (so repeated losses never ratchet
+ * a learner upward).
+ */
+export function computeEarnedCareerFloor(params: {
+  prevFloor: number;
+  wins: number;
+  draws: number;
+  careerRating: number;
+  avgAccuracy: number;
+}): number {
+  const { prevFloor, wins, draws, careerRating, avgAccuracy } = params;
+  const milestoneFloor = INITIAL_FLOOR + wins * 22 + draws * 8;
+  const verifiedSkillFloor =
+    wins >= 1 && avgAccuracy >= 75 ? Math.round(careerRating * 0.85) : INITIAL_FLOOR;
+  const earned = Math.min(1850, Math.max(milestoneFloor, verifiedSkillFloor));
+  return Math.max(prevFloor, earned);
+}
+
+/**
  * LAYER 1: Bayesian CAT / ZPD move-by-move calibration WITHIN the current game.
- * Targets ~82% mastery (Wilson et al.'s 85% Optimal Learning Rule) scaled by
- * current Rating Deviation (uncertainty). Also logs significant errors (>= 75 cp)
- * into the SM-2 spaced-repetition retrieval queue.
+ * Targets ~82% mastery (Wilson et al.'s 85% Optimal Learning Rule) using a symmetric
+ * proportional controller around ZPD_TARGET_ACCURACY scaled by CAT Rating Deviation.
+ * Also logs significant errors (>= 75 cp) into the SM-2 retrieval queue and builds
+ * an exact PreMoveRollbackSnapshot for Retry Move.
  */
 export function applyRealTimeMoveAdaptation(
   profile: AdaptiveProfile,
@@ -407,8 +496,14 @@ export function applyRealTimeMoveAdaptation(
     bestMoveFrom?: string;
     bestMoveTo?: string;
     coachTip?: string;
+    prevPeakInGameRating?: number;
+    prevSparklineLength?: number;
   }
-): { nextProfile: AdaptiveProfile; ratingDelta: number } {
+): {
+  nextProfile: AdaptiveProfile;
+  ratingDelta: number;
+  rollbackSnapshot: PreMoveRollbackSnapshot;
+} {
   const {
     quality,
     cpl,
@@ -422,11 +517,14 @@ export function applyRealTimeMoveAdaptation(
     bestMoveFrom,
     bestMoveTo,
     coachTip,
+    prevPeakInGameRating = profile.challengeRating,
+    prevSparklineLength = 1,
   } = params;
+
   const moveAccuracy = cplToAccuracy(cpl);
   const nextTotalMoves = profile.totalMovesPlayed + 1;
 
-  // Exponentially weighted moving averages for accuracy & skill dimensions
+  // Exponentially weighted moving averages for accuracy & CPL
   const alpha = 0.14;
   const nextRollingAccuracy = Math.round(
     profile.rollingAccuracy * (1 - alpha) + moveAccuracy * alpha
@@ -434,39 +532,21 @@ export function applyRealTimeMoveAdaptation(
   const nextRollingCpl = Math.round(profile.rollingCpl * (1 - alpha) + Math.min(400, cpl) * alpha);
   const nextZpdZone = classifyZpdZone(nextRollingAccuracy);
 
-  // Permanent floor rises only when learner sustains healthy accuracy (~72%+) or wins games
-  const nextFloor = Math.min(
-    1850,
-    Math.round(
-      580 +
-        profile.wins * 24 +
-        profile.draws * 10 +
-        profile.totalGamesPlayed * 8 +
-        (nextRollingAccuracy >= 72 ? nextTotalMoves * 0.25 : 0)
-    )
-  );
+  // Career floor stays monotonic and never rises from losing/playing alone mid-game
+  const nextFloor = profile.careerFloor;
 
   // CAT / Glicko uncertainty multiplier: new/volatile players calibrate faster
   const rdFactor = Math.max(0.5, Math.min(1.6, profile.ratingDeviation / 85));
 
-  // ZPD error relative to the ~82% mastery sweet spot
-  const zpdError = moveAccuracy - ZPD_TARGET_ACCURACY;
-  let zpdDelta = 0;
-  if (zpdError >= 0) {
-    // Above 82%: accelerate upward toward tougher play
-    zpdDelta = zpdError * 0.44 + 2.4;
-  } else if (quality === 'strong' || quality === 'inaccuracy') {
-    // Inside or just below sweet spot: gentle calibration without punishing minor slips
-    zpdDelta = nextRollingAccuracy >= 72 ? 0.6 + zpdError * 0.08 : zpdError * 0.16;
-  } else {
-    // Mistakes & blunders: step down toward ZPD so learner regains pattern mastery
-    zpdDelta = zpdError * 0.24;
-  }
+  // Symmetric proportional ZPD controller centered cleanly on ZPD_TARGET_ACCURACY (82%)
+  const blendedAccuracy = nextRollingAccuracy * 0.7 + moveAccuracy * 0.3;
+  const zpdError = blendedAccuracy - ZPD_TARGET_ACCURACY;
+  const zpdDelta = zpdError * 0.28;
 
-  // Board dominance pressure: if outplaying the opponent, tighten immediately
+  // Mild board-dominance push when decisively ahead or blundering from a lost position
   let dominancePush = 0;
-  if (playerEvalCp > 140) {
-    dominancePush = Math.min(8, Math.round((playerEvalCp - 140) / 100));
+  if (playerEvalCp > 180) {
+    dominancePush = Math.min(5, Math.round((playerEvalCp - 180) / 120));
   } else if (playerEvalCp < -380 && quality === 'blunder') {
     dominancePush = -2;
   }
@@ -504,6 +584,7 @@ export function applyRealTimeMoveAdaptation(
 
   // Enqueue significant mistakes/blunders into SM-2 spaced repetition recall queue
   let nextReviewQueue = profile.reviewQueue;
+  let drillChange: PreMoveRollbackSnapshot['drillChange'];
   if (
     cpl >= 75 &&
     fenBefore &&
@@ -514,22 +595,50 @@ export function applyRealTimeMoveAdaptation(
     bestMoveTo &&
     bestMoveSan !== playedSan
   ) {
-    nextReviewQueue = enqueueMistakeDrill(
-      profile.reviewQueue,
-      createDrillFromMistake({
-        fenBefore,
-        playerColor,
-        moveNumber,
-        playedSan,
-        bestSan: bestMoveSan,
-        bestFrom: bestMoveFrom,
-        bestTo: bestMoveTo,
-        cpl,
-        coachTip: coachTip ?? `Consider ${bestMoveSan} in this position.`,
-        phase: classifyDrillPhase(moveNumber, remainingPiecesCount),
-      })
+    const existingMatch = profile.reviewQueue.find(
+      (item) =>
+        item.fenBefore === fenBefore &&
+        item.bestFrom === bestMoveFrom &&
+        item.bestTo === bestMoveTo
     );
+    const created = createDrillFromMistake({
+      fenBefore,
+      playerColor,
+      moveNumber,
+      playedSan,
+      bestSan: bestMoveSan,
+      bestFrom: bestMoveFrom,
+      bestTo: bestMoveTo,
+      cpl,
+      coachTip: coachTip ?? `Consider ${bestMoveSan} in this position.`,
+      phase: classifyDrillPhase(moveNumber, remainingPiecesCount),
+    });
+    nextReviewQueue = enqueueMistakeDrill(profile.reviewQueue, created);
+    drillChange = existingMatch
+      ? { type: 'updated', previousItem: existingMatch }
+      : { type: 'inserted', id: created.id };
   }
+
+  const evictedTimelineHead =
+    profile.ratingTimeline.length >= MAX_TIMELINE_POINTS ? profile.ratingTimeline[0] : undefined;
+
+  const rollbackSnapshot: PreMoveRollbackSnapshot = {
+    careerFloor: profile.careerFloor,
+    inGameDelta: profile.inGameDelta,
+    challengeRating: profile.challengeRating,
+    ratingDeviation: profile.ratingDeviation,
+    zpdZone: profile.zpdZone,
+    peakRating: profile.peakRating,
+    totalMovesPlayed: profile.totalMovesPlayed,
+    rollingAccuracy: profile.rollingAccuracy,
+    rollingCpl: profile.rollingCpl,
+    skills: { ...profile.skills },
+    prevTimelineLength: profile.ratingTimeline.length,
+    evictedTimelineHead,
+    drillChange,
+    prevPeakInGameRating,
+    prevSparklineLength,
+  };
 
   const timeline = [
     ...profile.ratingTimeline,
@@ -557,14 +666,56 @@ export function applyRealTimeMoveAdaptation(
     reviewQueue: nextReviewQueue,
   };
 
-  return { nextProfile, ratingDelta: actualDelta };
+  return { nextProfile, ratingDelta: actualDelta, rollbackSnapshot };
+}
+
+/**
+ * Restores profile stats cleanly when the player clicks Retry Move so retried
+ * blunders cannot inflate accuracy, ratings, or skill averages.
+ */
+export function revertRealTimeMoveAdaptation(
+  profile: AdaptiveProfile,
+  snapshot: PreMoveRollbackSnapshot
+): AdaptiveProfile {
+  let restoredTimeline = profile.ratingTimeline.slice(0, -1);
+  if (snapshot.evictedTimelineHead && restoredTimeline.length < snapshot.prevTimelineLength) {
+    restoredTimeline = [snapshot.evictedTimelineHead, ...restoredTimeline];
+  } else if (restoredTimeline.length > snapshot.prevTimelineLength) {
+    restoredTimeline = restoredTimeline.slice(0, snapshot.prevTimelineLength);
+  }
+
+  let restoredQueue = profile.reviewQueue;
+  if (snapshot.drillChange?.type === 'inserted') {
+    const addedId = snapshot.drillChange.id;
+    restoredQueue = profile.reviewQueue.filter((item) => item.id !== addedId);
+  } else if (snapshot.drillChange?.type === 'updated') {
+    const prevItem = snapshot.drillChange.previousItem;
+    restoredQueue = profile.reviewQueue.map((item) =>
+      item.id === prevItem.id ? prevItem : item
+    );
+  }
+
+  return {
+    ...profile,
+    careerFloor: snapshot.careerFloor,
+    inGameDelta: snapshot.inGameDelta,
+    challengeRating: snapshot.challengeRating,
+    ratingDeviation: snapshot.ratingDeviation,
+    zpdZone: snapshot.zpdZone,
+    peakRating: snapshot.peakRating,
+    totalMovesPlayed: snapshot.totalMovesPlayed,
+    rollingAccuracy: snapshot.rollingAccuracy,
+    rollingCpl: snapshot.rollingCpl,
+    skills: { ...snapshot.skills },
+    ratingTimeline: restoredTimeline,
+    reviewQueue: restoredQueue,
+  };
 }
 
 /**
  * LAYER 2: Multi-game progression calibration at the end of every match.
  * Consolidates part of your within-game surge PLUS multi-game experience climb,
- * match outcome, accuracy, and win streak into your permanent `careerRating`
- * so difficulty unmistakably increases over a period of multiple games.
+ * match outcome, accuracy, and win streak into your permanent `careerRating`.
  */
 export function finalizeGameInProfile(
   profile: AdaptiveProfile,
@@ -579,6 +730,7 @@ export function finalizeGameInProfile(
 ): { nextProfile: AdaptiveProfile; summary: GameSummary; careerDelta: number } {
   const { playerColor, result, endReason, moves, startRating, peakInGameRating } = params;
   const playerMoves = moves.filter((m) => m.isPlayerMove);
+  const analysedMoves = playerMoves.filter((m) => typeof m.cpl === 'number');
 
   const bestMoves = playerMoves.filter((m) => m.quality === 'best').length;
   const inaccuracies = playerMoves.filter((m) => m.quality === 'inaccuracy').length;
@@ -586,14 +738,14 @@ export function finalizeGameInProfile(
   const blunders = playerMoves.filter((m) => m.quality === 'blunder').length;
 
   const avgAccuracy =
-    playerMoves.length > 0
+    analysedMoves.length > 0
       ? Math.round(
-          playerMoves.reduce((sum, m) => sum + cplToAccuracy(m.cpl ?? 0), 0) / playerMoves.length
+          analysedMoves.reduce((sum, m) => sum + cplToAccuracy(m.cpl!), 0) / analysedMoves.length
         )
       : profile.rollingAccuracy;
 
   let turningPoint: TurningPoint | undefined;
-  const significantErrors = playerMoves
+  const significantErrors = analysedMoves
     .filter((m) => (m.cpl ?? 0) >= 85 && m.bestMoveSan && m.bestMoveFrom && m.bestMoveTo)
     .sort((a, b) => (b.cpl ?? 0) - (a.cpl ?? 0));
 
@@ -618,17 +770,14 @@ export function finalizeGameInProfile(
   const nextDraws = profile.draws + (result === 'draw' ? 1 : 0);
   const nextStreak = result === 'win' ? profile.currentStreak + 1 : 0;
 
-  // Permanent multi-game floor grows with wins, draws, and sustained ZPD accuracy
-  const nextFloor = Math.min(
-    1850,
-    Math.round(
-      580 +
-        nextWins * 24 +
-        nextDraws * 10 +
-        nextGamesPlayed * 8 +
-        (avgAccuracy >= 72 ? profile.totalMovesPlayed * 0.25 : 0)
-    )
-  );
+  // Monotonic skill-verified floor (wins, draws, or verified accuracy plateau)
+  const nextFloor = computeEarnedCareerFloor({
+    prevFloor: profile.careerFloor,
+    wins: nextWins,
+    draws: nextDraws,
+    careerRating: profile.careerRating,
+    avgAccuracy,
+  });
 
   // Consolidate positive within-game surge into permanent Career Rating
   const positiveInGameSurge = Math.max(0, profile.challengeRating - startRating);
