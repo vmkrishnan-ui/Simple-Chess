@@ -6,6 +6,7 @@ import {
   cplToAccuracy,
   createInitialAdaptiveStats,
   finalizeGameInProfile,
+  importProfilesStoreFromJson,
   INITIAL_FLOOR,
   INITIAL_RATING,
   loadProfilesStore,
@@ -147,14 +148,14 @@ describe('Adaptive difficulty & persistence invariants', () => {
     expect(risingStats.challengeRating).toBeGreaterThan(1240);
   });
 
-  it('restores exact stats, skills, timeline, and reviewQueue on Retry Move rollback', () => {
+  it('restores exact stats, skills, timeline, and reviewQueue across consecutive chained Retry Moves', () => {
     const startStats = {
       ...createInitialAdaptiveStats(),
       careerRating: INITIAL_RATING + 120,
       challengeRating: INITIAL_RATING + 120,
     };
 
-    const { nextProfile, rollbackSnapshot } = applyRealTimeMoveAdaptation(startStats, {
+    const move1 = applyRealTimeMoveAdaptation(startStats, {
       quality: 'blunder',
       cpl: 320,
       playerEvalCp: -320,
@@ -171,17 +172,35 @@ describe('Adaptive difficulty & persistence invariants', () => {
       prevSparklineLength: 3,
     });
 
-    expect(nextProfile.totalMovesPlayed).toBe(1);
-    expect(nextProfile.reviewQueue.length).toBe(1);
-    expect(nextProfile.rollingAccuracy).not.toBe(startStats.rollingAccuracy);
+    const move2 = applyRealTimeMoveAdaptation(move1.nextProfile, {
+      quality: 'best',
+      cpl: 0,
+      playerEvalCp: -280,
+      moveNumber: 13,
+      remainingPiecesCount: 22,
+      prevPeakInGameRating: 770,
+      prevSparklineLength: 4,
+    });
 
-    const reverted = revertRealTimeMoveAdaptation(nextProfile, rollbackSnapshot);
-    expect(reverted.totalMovesPlayed).toBe(startStats.totalMovesPlayed);
-    expect(reverted.challengeRating).toBe(startStats.challengeRating);
-    expect(reverted.rollingAccuracy).toBe(startStats.rollingAccuracy);
-    expect(reverted.skills).toEqual(startStats.skills);
-    expect(reverted.reviewQueue).toEqual(startStats.reviewQueue);
-    expect(reverted.ratingTimeline).toEqual(startStats.ratingTimeline);
+    expect(move2.nextProfile.totalMovesPlayed).toBe(2);
+    expect(move2.nextProfile.reviewQueue.length).toBe(1);
+
+    // Chained retry #1 (undoes move2 -> back to move1)
+    const afterRetry1 = revertRealTimeMoveAdaptation(move2.nextProfile, move2.rollbackSnapshot);
+    expect(afterRetry1.totalMovesPlayed).toBe(1);
+    expect(afterRetry1.challengeRating).toBe(move1.nextProfile.challengeRating);
+    expect(afterRetry1.rollingAccuracy).toBe(move1.nextProfile.rollingAccuracy);
+    expect(afterRetry1.skills).toEqual(move1.nextProfile.skills);
+    expect(afterRetry1.reviewQueue).toEqual(move1.nextProfile.reviewQueue);
+
+    // Chained retry #2 (undoes move1 -> exact initial baseline, zero double-counting)
+    const afterRetry2 = revertRealTimeMoveAdaptation(afterRetry1, move1.rollbackSnapshot);
+    expect(afterRetry2.totalMovesPlayed).toBe(startStats.totalMovesPlayed);
+    expect(afterRetry2.challengeRating).toBe(startStats.challengeRating);
+    expect(afterRetry2.rollingAccuracy).toBe(startStats.rollingAccuracy);
+    expect(afterRetry2.skills).toEqual(startStats.skills);
+    expect(afterRetry2.reviewQueue).toEqual(startStats.reviewQueue);
+    expect(afterRetry2.ratingTimeline).toEqual(startStats.ratingTimeline);
   });
 
   it('excludes unanalyzed moves from game accuracy averages & backs up corrupted storage before resetting', () => {
@@ -250,5 +269,14 @@ describe('Adaptive difficulty & persistence invariants', () => {
     expect(saveRes.ok).toBe(false);
     expect(saveRes.error).toBeTruthy();
     window.localStorage.setItem = origSetItem;
+
+    // Backup JSON import restores valid profiles and clears corrupt backup key
+    const restored = importProfilesStoreFromJson(JSON.stringify({
+      activeProfileId: loaded.activeProfileId,
+      profiles: [{ ...loaded.profiles[0], name: 'Recovered Player' }],
+    }));
+    expect(restored.ok).toBe(true);
+    expect(restored.store?.profiles[0].name).toBe('Recovered Player');
+    expect(window.localStorage.getItem(CORRUPT_BACKUP_KEY)).toBeNull();
   });
 });

@@ -23,6 +23,7 @@ import {
   getChallengeStageLabel,
   getCorruptBackupRaw,
   hasCorruptBackup,
+  importProfilesStoreFromJson,
   loadProfilesStore,
   prepareStatsForNewGame,
   renamePlayerProfile,
@@ -529,11 +530,9 @@ export default function App() {
         ratingDelta: 0,
       };
 
-      // Only the latest player move needs a rollbackSnapshot for Retry Move
-      const compactedPrior = movesRef.current.map((m) =>
-        m.rollbackSnapshot ? (({ rollbackSnapshot: _snap, ...rest }) => rest)(m) : m
-      );
-      const movesWithPlayer = [...compactedPrior, pendingRecord];
+      // Keep rollbackSnapshot on active-game player moves so chained retries revert stats accurately
+      // (all snapshots are compacted once the match ends in finishGame).
+      const movesWithPlayer = [...movesRef.current, pendingRecord];
       movesRef.current = movesWithPlayer;
       setFen(fenAfter);
       setMoves(movesWithPlayer);
@@ -767,6 +766,24 @@ export default function App() {
     });
   }, []);
 
+  const handleRestoreProfilesJson = useCallback(
+    (rawJson: string): { ok: boolean; error?: string } => {
+      const res = importProfilesStoreFromJson(rawJson);
+      if (!res.ok || !res.store) {
+        return { ok: false, error: res.error ?? 'Backup restore failed.' };
+      }
+      storeRef.current = res.store;
+      setProfilesStore(res.store);
+      setHasStorageBackup(false);
+      setStorageError(null);
+      const restoredPlayer = getActivePlayerProfile(res.store);
+      const boardToLoad = restoredPlayer.activeGame ?? buildFreshBoardState(restoredPlayer, 'w');
+      loadBoardIntoView(boardToLoad, restoredPlayer);
+      return { ok: true };
+    },
+    [loadBoardIntoView]
+  );
+
   const handleRetryLastMove = useCallback(() => {
     if (gameState !== 'PLAYING' || moves.length === 0) return;
 
@@ -914,8 +931,18 @@ export default function App() {
   const bottomColor: PieceColor = orientation;
   const isPlayerOnBottom = bottomColor === playerColor;
 
+  const latestPlayerMove = useMemo(() => {
+    for (let i = moves.length - 1; i >= 0; i--) {
+      if (moves[i].isPlayerMove) return moves[i];
+    }
+    return null;
+  }, [moves]);
+
   const canRetry =
-    gameState === 'PLAYING' && !isBotThinking && moves.some((m) => m.isPlayerMove);
+    gameState === 'PLAYING' &&
+    !isBotThinking &&
+    latestPlayerMove !== null &&
+    (typeof latestPlayerMove.cpl !== 'number' || Boolean(latestPlayerMove.rollbackSnapshot));
 
   const handleToggleBetterArrow = () => {
     if (!activeCoachedMove || !activeCoachedMove.bestMoveFrom || !activeCoachedMove.bestMoveTo) {
@@ -995,6 +1022,7 @@ export default function App() {
             onSelectProfile={handleSelectProfile}
             onRenameProfile={handleRenameProfile}
             onDeleteProfile={handleDeleteProfile}
+            onImportBackup={handleRestoreProfilesJson}
             onReturnToBoard={() => setActiveTab('play')}
           />
         )}
@@ -1272,7 +1300,21 @@ export default function App() {
           className="fixed bottom-4 right-4 z-50 max-w-md rounded-lg bg-[#171E29] border border-[#F59E0B]/45 px-3.5 py-2.5 text-xs text-[#FDE68A] shadow-[0_12px_30px_rgba(3,7,18,0.55)] flex items-center justify-between gap-3"
         >
           <span>Previous profile data could not be parsed and was backed up locally.</span>
-          <div className="flex items-center gap-2 shrink-0">
+          <div className="flex items-center gap-2.5 shrink-0">
+            <button
+              type="button"
+              onClick={() => {
+                const raw = getCorruptBackupRaw();
+                if (!raw) return;
+                const res = handleRestoreProfilesJson(raw);
+                if (!res.ok) {
+                  setStorageError(res.error ?? 'Could not restore backup automatically.');
+                }
+              }}
+              className="text-[#10B981] hover:text-[#34D399] font-semibold"
+            >
+              Restore
+            </button>
             <button
               type="button"
               onClick={() => {

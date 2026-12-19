@@ -136,6 +136,14 @@ describe('SM-2 spaced repetition scheduling', () => {
       })
     ).toBe(true);
 
+    // Dropping +900 down to +460 (cpl 440 > 150) should not pass the drill
+    expect(
+      isAcceptableDrillAlternative({
+        playerColor: 'w',
+        analysis: { ...baseAnalysis, evalBeforeWhite: 900, evalAfterWhite: 460, cpl: 440 },
+      })
+    ).toBe(false);
+
     expect(
       isAcceptableDrillAlternative({
         playerColor: 'w',

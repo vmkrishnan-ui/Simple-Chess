@@ -1,5 +1,5 @@
-import React, { useState } from 'react';
-import { Check, Pencil, Plus, Trash2, User } from 'lucide-react';
+import React, { useRef, useState } from 'react';
+import { Check, Pencil, Plus, Trash2, Upload, User } from 'lucide-react';
 import { getChallengeStageLabel } from '../engine/adaptiveSystem';
 import type { PlayerProfile } from '../types/chess';
 import { getProfileInitials } from '../utils/chessHelpers';
@@ -11,6 +11,7 @@ interface ProfilesViewProps {
   onSelectProfile: (profileId: string) => void;
   onRenameProfile: (profileId: string, newName: string) => void;
   onDeleteProfile: (profileId: string) => void;
+  onImportBackup?: (rawJson: string) => { ok: boolean; error?: string };
   onReturnToBoard: () => void;
 }
 
@@ -32,12 +33,28 @@ export const ProfilesView: React.FC<ProfilesViewProps> = ({
   onSelectProfile,
   onRenameProfile,
   onDeleteProfile,
+  onImportBackup,
   onReturnToBoard,
 }) => {
   const [newName, setNewName] = useState('');
   const [editingId, setEditingId] = useState<string | null>(null);
   const [editingName, setEditingName] = useState('');
   const [deletingId, setDeletingId] = useState<string | null>(null);
+  const [importFeedback, setImportFeedback] = useState<string | null>(null);
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
+
+  const handleFileChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file || !onImportBackup) return;
+    try {
+      const raw = await file.text();
+      const res = onImportBackup(raw);
+      setImportFeedback(res.ok ? 'Backup restored successfully.' : res.error ?? 'Import failed.');
+    } catch {
+      setImportFeedback('Could not read the selected file.');
+    }
+  };
 
   const handleCreateSubmit = (e: React.FormEvent) => {
     e.preventDefault();
@@ -123,13 +140,37 @@ export const ProfilesView: React.FC<ProfilesViewProps> = ({
 
       {/* Player Roster */}
       <section className="space-y-4">
-        <div className="flex items-baseline justify-between gap-4">
-          <h2 className="font-display text-xl font-semibold text-[#F8FAFC]">
-            Saved Players
-          </h2>
-          <span className="text-xs font-mono tabular-nums text-[#94A3B8]">
-            {profiles.length} {profiles.length === 1 ? 'profile' : 'profiles'} stored locally
-          </span>
+        <div className="flex flex-wrap items-center justify-between gap-4">
+          <div className="flex items-baseline gap-3">
+            <h2 className="font-display text-xl font-semibold text-[#F8FAFC]">
+              Saved Players
+            </h2>
+            <span className="text-xs font-mono tabular-nums text-[#94A3B8]">
+              {profiles.length} {profiles.length === 1 ? 'profile' : 'profiles'} stored locally
+            </span>
+          </div>
+          {onImportBackup && (
+            <div className="flex items-center gap-3">
+              {importFeedback && (
+                <span className="text-xs text-[#F59E0B]">{importFeedback}</span>
+              )}
+              <input
+                ref={fileInputRef}
+                type="file"
+                accept=".json,application/json"
+                onChange={handleFileChange}
+                className="hidden"
+              />
+              <button
+                type="button"
+                onClick={() => fileInputRef.current?.click()}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-[#CBD5E1] border border-slate-300/15 rounded-lg hover:text-[#F8FAFC] hover:bg-white/5 transition-colors whitespace-nowrap"
+              >
+                <Upload className="w-3.5 h-3.5" />
+                Import Backup
+              </button>
+            </div>
+          )}
         </div>
 
         <div className="divide-y divide-slate-300/10 border border-slate-300/10 rounded-xl bg-[#171E29] overflow-hidden">

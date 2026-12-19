@@ -122,10 +122,12 @@ export function isAcceptableDrillAlternative(params: {
   }
 
   // Accept overwhelmingly winning alternatives unless the player missed an immediate mate
+  // or dropped more than 150 cp from the top line
   if (
     bestPlayerCp < FAST_MATE_SCORE - 10 &&
     bestPlayerCp >= 500 &&
-    playedPlayerCp >= 450
+    playedPlayerCp >= 450 &&
+    analysis.cpl <= 150
   ) {
     return true;
   }

@@ -246,6 +246,46 @@ function normalizeAdaptiveStats(raw: Partial<AdaptiveProfile> & { experienceFloo
   };
 }
 
+function normalizeProfilesPayload(parsed: Partial<ProfilesStore>): ProfilesStore | null {
+  if (!Array.isArray(parsed.profiles) || parsed.profiles.length === 0) {
+    return null;
+  }
+
+  const normalizedProfiles: PlayerProfile[] = [];
+  for (let idx = 0; idx < parsed.profiles.length; idx++) {
+    const rawProfile = parsed.profiles[idx];
+    if (!rawProfile || typeof rawProfile !== 'object') continue;
+    const id =
+      typeof rawProfile.id === 'string' && rawProfile.id.trim().length > 0
+        ? rawProfile.id
+        : makeProfileId();
+    const name =
+      typeof rawProfile.name === 'string' && rawProfile.name.trim().length > 0
+        ? rawProfile.name.trim()
+        : `Player ${idx + 1}`;
+    normalizedProfiles.push({
+      ...rawProfile,
+      id,
+      name,
+      accentColor: rawProfile.accentColor || PROFILE_ACCENTS[idx % PROFILE_ACCENTS.length],
+      createdAt: typeof rawProfile.createdAt === 'number' ? rawProfile.createdAt : Date.now(),
+      lastPlayedAt:
+        typeof rawProfile.lastPlayedAt === 'number' ? rawProfile.lastPlayedAt : Date.now(),
+      stats: normalizeAdaptiveStats(
+        rawProfile.stats && typeof rawProfile.stats === 'object' ? rawProfile.stats : {}
+      ),
+    });
+  }
+
+  if (normalizedProfiles.length === 0) return null;
+  const hasActive = normalizedProfiles.some((p) => p.id === parsed.activeProfileId);
+  return {
+    schemaVersion: STORE_SCHEMA_VERSION,
+    activeProfileId: hasActive ? parsed.activeProfileId! : normalizedProfiles[0].id,
+    profiles: normalizedProfiles,
+  };
+}
+
 export function loadProfilesStore(): ProfilesStore {
   if (typeof window === 'undefined' || !window.localStorage) {
     const defaultProfile = createPlayerProfileObject('Player 1', 0);
@@ -261,41 +301,9 @@ export function loadProfilesStore(): ProfilesStore {
     rawV2 = window.localStorage.getItem(PROFILES_STORAGE_KEY);
     if (rawV2) {
       const parsed = JSON.parse(rawV2) as Partial<ProfilesStore>;
-      if (Array.isArray(parsed.profiles) && parsed.profiles.length > 0) {
-        const normalizedProfiles: PlayerProfile[] = [];
-        for (let idx = 0; idx < parsed.profiles.length; idx++) {
-          const rawProfile = parsed.profiles[idx];
-          if (!rawProfile || typeof rawProfile !== 'object') continue;
-          const id =
-            typeof rawProfile.id === 'string' && rawProfile.id.trim().length > 0
-              ? rawProfile.id
-              : makeProfileId();
-          const name =
-            typeof rawProfile.name === 'string' && rawProfile.name.trim().length > 0
-              ? rawProfile.name.trim()
-              : `Player ${idx + 1}`;
-          normalizedProfiles.push({
-            ...rawProfile,
-            id,
-            name,
-            accentColor: rawProfile.accentColor || PROFILE_ACCENTS[idx % PROFILE_ACCENTS.length],
-            createdAt: typeof rawProfile.createdAt === 'number' ? rawProfile.createdAt : Date.now(),
-            lastPlayedAt:
-              typeof rawProfile.lastPlayedAt === 'number' ? rawProfile.lastPlayedAt : Date.now(),
-            stats: normalizeAdaptiveStats(
-              rawProfile.stats && typeof rawProfile.stats === 'object' ? rawProfile.stats : {}
-            ),
-          });
-        }
-
-        if (normalizedProfiles.length > 0) {
-          const hasActive = normalizedProfiles.some((p) => p.id === parsed.activeProfileId);
-          return {
-            schemaVersion: STORE_SCHEMA_VERSION,
-            activeProfileId: hasActive ? parsed.activeProfileId! : normalizedProfiles[0].id,
-            profiles: normalizedProfiles,
-          };
-        }
+      const normalized = normalizeProfilesPayload(parsed);
+      if (normalized) {
+        return normalized;
       }
       // Existing rawV2 had invalid structure — preserve raw copy before resetting
       try {
@@ -378,6 +386,41 @@ export function clearCorruptBackup(): void {
     window.localStorage.removeItem(CORRUPT_BACKUP_KEY);
   } catch {
     // Ignore cleanup errors
+  }
+}
+
+export function importProfilesStoreFromJson(rawJson: string): {
+  ok: boolean;
+  store?: ProfilesStore;
+  error?: string;
+} {
+  try {
+    const parsed = JSON.parse(rawJson) as unknown;
+    if (!parsed || typeof parsed !== 'object') {
+      return { ok: false, error: 'Backup JSON does not contain valid profile data.' };
+    }
+
+    let candidate: ProfilesStore | null = normalizeProfilesPayload(parsed as Partial<ProfilesStore>);
+
+    // Also allow importing a single profile object if provided
+    if (!candidate && 'stats' in parsed && typeof (parsed as PlayerProfile).stats === 'object') {
+      candidate = normalizeProfilesPayload({
+        profiles: [parsed as PlayerProfile],
+      });
+    }
+
+    if (!candidate) {
+      return { ok: false, error: 'No recoverable player profiles found in backup JSON.' };
+    }
+
+    const saved = saveProfilesStore(candidate);
+    if (!saved.ok) {
+      return { ok: false, error: saved.error };
+    }
+    clearCorruptBackup();
+    return { ok: true, store: candidate };
+  } catch {
+    return { ok: false, error: 'Backup file could not be parsed as valid JSON.' };
   }
 }
 
