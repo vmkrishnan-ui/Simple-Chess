@@ -69,8 +69,11 @@ function evaluateSideToMove(chess: Chess): number {
 
 export function getSearchProfileForRating(challengeRating: number) {
   const clampedRating = Math.max(MIN_ENGINE_RATING, Math.min(MAX_ENGINE_RATING, challengeRating));
+  if (clampedRating >= 2050) {
+    return { targetDepth: 6, maxQDepth: 6, timeBudgetMs: 700, maxNodes: 320000 };
+  }
   if (clampedRating >= 1750) {
-    return { targetDepth: 5, maxQDepth: 5, timeBudgetMs: 700, maxNodes: 180000 };
+    return { targetDepth: 5, maxQDepth: 5, timeBudgetMs: 550, maxNodes: 180000 };
   }
   if (clampedRating >= 1320) {
     return { targetDepth: 4, maxQDepth: 4, timeBudgetMs: 450, maxNodes: 90000 };

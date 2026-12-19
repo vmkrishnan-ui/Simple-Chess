@@ -5,7 +5,9 @@ import {
   createDrillFromMistake,
   enqueueMistakeDrill,
   getDueDrills,
+  isAcceptableDrillAlternative,
 } from '../spacedRepetition';
+import { FAST_MATE_SCORE } from '../fastSearch';
 
 describe('SM-2 spaced repetition scheduling', () => {
   const baseTime = 1_700_000_000_000;
@@ -47,48 +49,98 @@ describe('SM-2 spaced repetition scheduling', () => {
     expect(afterMiss.nextReviewAt - afterMiss.lastReviewedAt!).toBe(12 * 60 * 60 * 1000);
   });
 
-  it('deduplicates identical mistake positions, caps at 50 items, and prioritizes lower reps & higher CPL', () => {
+  it('deduplicates positions, evicts mastered items when full, and prioritizes lower reps & higher CPL', () => {
     let queue: MistakeDrillItem[] = [];
-    for (let i = 0; i < 55; i++) {
-      queue = enqueueMistakeDrill(
-        queue,
-        createDrillFromMistake({
-          fenBefore: `fen_${i}`,
-          playerColor: 'w',
-          moveNumber: i + 1,
-          playedSan: 'a3',
-          bestSan: 'e4',
-          bestFrom: 'e2',
-          bestTo: 'e4',
-          cpl: 80 + i,
-          coachTip: 'Tip',
-          phase: 'tactics',
-          now: baseTime,
-        })
-      );
+    for (let i = 0; i < 50; i++) {
+      let item = createDrillFromMistake({
+        fenBefore: `fen_${i}`,
+        playerColor: 'w',
+        moveNumber: i + 1,
+        playedSan: 'a3',
+        bestSan: 'e4',
+        bestFrom: 'e2',
+        bestTo: 'e4',
+        cpl: 80 + i,
+        coachTip: 'Tip',
+        phase: 'tactics',
+        now: baseTime,
+      });
+      // Mark item #25 as already mastered so eviction targets it over due items
+      if (i === 25) {
+        item = applySm2Review(applySm2Review(applySm2Review(item, 5, baseTime), 5, baseTime), 5, baseTime);
+      }
+      queue = enqueueMistakeDrill(queue, item);
     }
 
-    expect(queue.length).toBe(50);
-
-    // Enqueueing a duplicate resets it instead of growing queue
-    const dup = createDrillFromMistake({
-      fenBefore: 'fen_54',
+    const overflowItem = createDrillFromMistake({
+      fenBefore: 'fen_new_due',
       playerColor: 'w',
-      moveNumber: 55,
-      playedSan: 'a4',
-      bestSan: 'e4',
-      bestFrom: 'e2',
-      bestTo: 'e4',
-      cpl: 220,
+      moveNumber: 60,
+      playedSan: 'h3',
+      bestSan: 'd4',
+      bestFrom: 'd2',
+      bestTo: 'd4',
+      cpl: 240,
+      coachTip: 'Control center',
+      phase: 'opening',
+      now: baseTime + 500,
+    });
+    queue = enqueueMistakeDrill(queue, overflowItem);
+
+    expect(queue.length).toBe(50);
+    expect(queue.some((d) => d.fenBefore === 'fen_25')).toBe(false);
+    expect(queue.some((d) => d.fenBefore === 'fen_0')).toBe(true);
+
+    // Enqueueing a duplicate refreshes in place without growing queue
+    const dup = createDrillFromMistake({
+      fenBefore: 'fen_new_due',
+      playerColor: 'w',
+      moveNumber: 60,
+      playedSan: 'h4',
+      bestSan: 'd4',
+      bestFrom: 'd2',
+      bestTo: 'd4',
+      cpl: 260,
       coachTip: 'Updated tip',
-      phase: 'tactics',
+      phase: 'opening',
       now: baseTime + 1000,
     });
     const deduped = enqueueMistakeDrill(queue, dup);
     expect(deduped.length).toBe(50);
-    expect(deduped[0].cpl).toBe(220);
+    expect(deduped[0].cpl).toBe(260);
 
     const due = getDueDrills(deduped, baseTime + 2000);
-    expect(due[0].cpl).toBe(220);
+    expect(due[0].cpl).toBe(260);
+  });
+
+  it('accepts alternative winning lines and alternate forced mates in drill evaluation', () => {
+    const baseAnalysis = {
+      evalBeforeWhite: FAST_MATE_SCORE - 1,
+      evalAfterWhite: FAST_MATE_SCORE - 3,
+      cpl: 45,
+      quality: 'strong' as const,
+      bestMoveSan: 'Qh7#',
+      bestMoveFrom: 'h5',
+      bestMoveTo: 'h7',
+      coachTip: 'Mate',
+    };
+
+    expect(
+      isAcceptableDrillAlternative({ playerColor: 'w', analysis: baseAnalysis })
+    ).toBe(true);
+
+    expect(
+      isAcceptableDrillAlternative({
+        playerColor: 'w',
+        analysis: { ...baseAnalysis, evalBeforeWhite: 850, evalAfterWhite: 790, cpl: 60 },
+      })
+    ).toBe(true);
+
+    expect(
+      isAcceptableDrillAlternative({
+        playerColor: 'w',
+        analysis: { ...baseAnalysis, evalBeforeWhite: 180, evalAfterWhite: 40, cpl: 140 },
+      })
+    ).toBe(false);
   });
 });

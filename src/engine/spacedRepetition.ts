@@ -1,4 +1,5 @@
-import type { MistakeDrillItem, PieceColor, SkillPhase } from '../types/chess';
+import type { MistakeDrillItem, PieceColor, PlayerMoveAnalysis, SkillPhase } from '../types/chess';
+import { FAST_MATE_SCORE } from './fastSearch';
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 const RETRY_DELAY_MS = 12 * 60 * 60 * 1000;
@@ -75,7 +76,61 @@ export function enqueueMistakeDrill(
     return next;
   }
 
-  return [candidate, ...queue].slice(0, MAX_REVIEW_QUEUE);
+  const combined = [candidate, ...queue];
+  if (combined.length <= MAX_REVIEW_QUEUE) {
+    return combined;
+  }
+
+  // When over capacity, evict the most-mastered / furthest-future item rather than
+  // blindly dropping the oldest unlearned drill.
+  let evictIdx = combined.length - 1;
+  for (let i = 1; i < combined.length; i++) {
+    const a = combined[i];
+    const b = combined[evictIdx];
+    const betterMastered =
+      a.repetitions > b.repetitions ||
+      (a.repetitions === b.repetitions && a.nextReviewAt > b.nextReviewAt) ||
+      (a.repetitions === b.repetitions && a.nextReviewAt === b.nextReviewAt && a.cpl < b.cpl);
+    if (betterMastered) {
+      evictIdx = i;
+    }
+  }
+  return combined.filter((_, idx) => idx !== evictIdx);
+}
+
+/**
+ * Evaluates whether a non-top drill move is an equally strong or winning alternative
+ * (e.g., an alternate forced mate, <=30 cp difference, or clearly crushing >= +4.5p line).
+ */
+export function isAcceptableDrillAlternative(params: {
+  playerColor: PieceColor;
+  analysis: PlayerMoveAnalysis;
+  isCheckmate?: boolean;
+}): boolean {
+  const { playerColor, analysis, isCheckmate = false } = params;
+  if (isCheckmate || analysis.cpl <= 30) {
+    return true;
+  }
+
+  const sign = playerColor === 'w' ? 1 : -1;
+  const bestPlayerCp = analysis.evalBeforeWhite * sign;
+  const playedPlayerCp = analysis.evalAfterWhite * sign;
+
+  // Accept any alternate forced mate when best move is also a forced mate
+  if (bestPlayerCp >= FAST_MATE_SCORE - 200 && playedPlayerCp >= FAST_MATE_SCORE - 200) {
+    return true;
+  }
+
+  // Accept overwhelmingly winning alternatives unless the player missed an immediate mate
+  if (
+    bestPlayerCp < FAST_MATE_SCORE - 10 &&
+    bestPlayerCp >= 500 &&
+    playedPlayerCp >= 450
+  ) {
+    return true;
+  }
+
+  return false;
 }
 
 /**

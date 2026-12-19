@@ -1,5 +1,4 @@
 import { describe, expect, it } from 'vitest';
-import { Chess } from 'chess.js';
 import {
   analyzePlayerMove,
   computeAdaptiveBotMove,
@@ -35,31 +34,58 @@ function perftFast(fen: string, depth: number): number {
 }
 
 describe('0x88 fastSearch correctness & speed', () => {
-  it('matches chess.js perft legal move counts across startpos, Kiwipete, en passant, and promotions', () => {
-    const fens = [
-      // Start position
-      'rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1',
-      // Kiwipete (castling, captures, promotions edge cases)
-      'r3k2r/p1ppqpb1/bn2pnp1/3PN3/1p2P3/2N2Q1p/PPPBBPPP/R3K2R w KQkq - 0 1',
-      // En passant + double pawn push checks
-      'rnbqkbnr/ppp1pppp/8/3pP3/8/8/PPPP1PPP/RNBQKBNR w KQkq d6 0 3',
-      // Promotion & underpromotion + capture promotion
-      'n1n5/PPPk4/8/8/8/8/4Kppp/5N1N b - - 0 1',
+  it('matches standard Chess Programming Wiki perft node counts across positions 1–6', () => {
+    const suites: Array<{ name: string; fen: string; depth: number; expected: number }> = [
+      {
+        name: 'Startpos (d4)',
+        fen: 'rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1',
+        depth: 4,
+        expected: 197281,
+      },
+      {
+        name: 'Kiwipete (d3)',
+        fen: 'r3k2r/p1ppqpb1/bn2pnp1/3PN3/1p2P3/2N2Q1p/PPPBBPPP/R3K2R w KQkq - 0 1',
+        depth: 3,
+        expected: 97862,
+      },
+      {
+        name: 'Position 3 - EP & pins (d4)',
+        fen: '8/2p5/3p4/KP5r/1R3p1k/8/4P1P1/8 w - - 0 1',
+        depth: 4,
+        expected: 43238,
+      },
+      {
+        name: 'Position 4 - promotions & checks (d3)',
+        fen: 'r3k2r/Pppp1ppp/1b3nbN/nP6/BBP1P3/q4N2/Pp1P2PP/R2Q1RK1 w kq - 0 1',
+        depth: 3,
+        expected: 9467,
+      },
+      {
+        name: 'Position 4 mirrored (d3)',
+        fen: 'r2q1rk1/pP1p2pp/Q4n2/bbp1p3/Np6/1B3NBn/pPPP1PPP/R3K2R b KQ - 0 1',
+        depth: 3,
+        expected: 9467,
+      },
+      {
+        name: 'Position 5 - promotion & castle loss (d3)',
+        fen: 'rnbq1k1r/pp1Pbppp/2p5/8/2B5/8/PPP1NnPP/RNBQK2R w KQ - 1 8',
+        depth: 3,
+        expected: 62379,
+      },
+      {
+        name: 'Position 6 - symmetric middlegame (d3)',
+        fen: 'r4rk1/1pp1qppp/p1np1n2/2b1p1B1/2B1P1b1/P1NP1N2/1PP1QPPP/R4RK1 w - - 0 10',
+        depth: 3,
+        expected: 89890,
+      },
     ];
 
-    for (const fen of fens) {
-      expect(perftFast(fen, 1)).toBe(new Chess(fen).moves().length);
+    for (const s of suites) {
+      expect(perftFast(s.fen, s.depth), s.name).toBe(s.expected);
     }
-
-    // Standard perft(2) = 400, perft(3) = 8902 from startpos
-    expect(perftFast(fens[0], 2)).toBe(400);
-    expect(perftFast(fens[0], 3)).toBe(8902);
-    // Kiwipete perft(2) = 2039
-    expect(perftFast(fens[1], 2)).toBe(2039);
   });
 
-  it('finds forced mate-in-1 and mate-in-2 cleanly within depth budget', () => {
-    // White to move: Qh7# or Qxh7# mate in 1
+  it('finds exact mate-in-1 and forced mate-in-2 solutions', () => {
     const mateIn1Fen = '6k1/5ppp/8/8/8/7Q/5PPP/6K1 w - - 0 1';
     const res1 = searchRootFast({
       fen: mateIn1Fen,
@@ -69,46 +95,30 @@ describe('0x88 fastSearch correctness & speed', () => {
       maxNodes: 20000,
     });
     const san1 = attachSanToFastCandidates(mateIn1Fen, res1.candidates);
-    expect(san1[0].score).toBeGreaterThan(FAST_MATE_SCORE - 10);
-    expect(['Qc8#', 'Qd7#'].includes(san1[0].san) || san1[0].san.endsWith('#')).toBe(true);
+    expect(san1[0].score).toBeGreaterThan(FAST_MATE_SCORE - 4);
+    expect(san1[0].san).toBe('Qc8#');
 
-    // Classic forced mate-in-2: 1. Qg7+ Rxg7 2. Nf6# (or Damiano/smothered)
-    // Legal puzzle: 5rk1/5ppp/8/8/8/1B6/5QPP/6K1 w - - 0 1 -> Bxf7+ Rxf7 Qf7+? Let's use unambiguous Boden/back-rank mate-in-2:
-    // White: Kg1, Qd1, Re1; Black: Kg8, Rf8, pawns f7,g7,h7 -> 1.Qd5 threatens nothing; better:
-    // White Ka1, Qd2, Bh6; Black Kg8, Rf8, pawns f7,g7,h7 -> 1.Qd4 forces ...g6 2.Qg7# or 1...f6 2.Qd5+... wait simpler unambiguous M2:
-    // White Ka1, Qc6, Rb1; Black Ka7, pawns a6,b7? No, 1.Qb7# M1.
-    // Unambiguous Mate-in-2: White Kg1, Qc3, Rd1; Black Kh8, Rg8, pawns g7,h7 -> 1.Rd8 Rxd8 2.Qxg7#? No, h6/Rf8.
-    // Classic M2: r4rk1/pbp2ppp/1p6/3P4/8/2P2N2/PP3PPP/R2Q2K1? Let's use simple rook+queen staircase M2:
-    // 6k1/3R4/8/8/8/8/5Q2/6K1 w - - 0 1 -> 1.Qf7+ Kh8 2.Qg7# (or 2.Qh7#). Wait: 1.Qa2+ doesn't mate in 1. Check!
-    // Even simpler: 1.Qf7+ (1...Kh8 2.Qg7#). White also has Rd8+ -> 1...Kg7? no g7 covered by d7.
-    const mateIn2Fen = '7k/6p1/5N2/8/8/8/6R1/6K1 w - - 0 1';
-    // 1.Rh2# is M1, so let's block h2: black pawn g7, king h8, white Kg1, Qf7, Rh1 -> 1.Qf8# M1.
-    // How about: White Kh1, Qb3, Rd1; Black Kh8, pawns g7,h7 -> 1.Qg8+? no.
-    // Unambiguous M2: 4k3/8/4K3/8/8/8/3Q4/8 w - - 0 1 -> 1.Qd7+ Kf8 2.Qf7# (or Kd8) — no faster M1 exists!
-    const m2Fen = '4k3/8/4K3/8/8/8/3Q4/8 w - - 0 1';
+    // Unique mate-in-2 key move: 1. Nf6+ gxf6 2. Bxf7#
+    const mateIn2Fen = 'r2qkb1r/pp2nppp/3p4/2pNN1B1/2BnP3/3P4/PPP2PPP/R2bK2R w KQkq - 0 1';
     const res2 = searchRootFast({
-      fen: m2Fen,
+      fen: mateIn2Fen,
       targetDepth: 4,
       maxQDepth: 4,
       timeBudgetMs: 0,
       maxNodes: 40000,
     });
-    expect(res2.candidates[0].score).toBeGreaterThan(FAST_MATE_SCORE - 10);
+    const san2 = attachSanToFastCandidates(mateIn2Fen, res2.candidates);
+    expect(san2[0].score).toBeGreaterThan(FAST_MATE_SCORE - 6);
+    expect(san2[0].san).toBe('Nf6+');
   });
 
-  it('reaches depth 4–5 at higher challenge ratings instead of stalling at depth 1–2', () => {
-    const startFen = 'rnbqkbnr/pppppppp/8/8/4P3/8/PPPP1PPP/RNBQKBNR b KQkq - 0 1';
-    const profile2100 = getSearchProfileForRating(2100);
-    expect(profile2100.targetDepth).toBeGreaterThanOrEqual(5);
-
-    const bot = computeAdaptiveBotMove(startFen, 2100, ['e4', 'c5', 'Nf3', 'd6', 'd4', 'cxd4', 'Nxd4', 'Nf6', 'Nc3']);
-    // Bypass book by using a post-opening position
-    expect(bot.from).toBeTruthy();
-    expect(bot.to).toBeTruthy();
+  it('scales search depth up to 6 ply at top challenge ratings within budget', () => {
+    expect(getSearchProfileForRating(1800).targetDepth).toBe(5);
+    expect(getSearchProfileForRating(2200).targetDepth).toBe(6);
 
     const middlegameFen = 'r1bq1rk1/pp2ppbp/2np1np1/8/3NP3/2N1BP2/PPPQ2PP/R3KB1R w KQ - 3 9';
-    const midBot = computeAdaptiveBotMove(middlegameFen, 2100, []);
-    expect(midBot.depthReached).toBeGreaterThanOrEqual(4);
+    const midBot = computeAdaptiveBotMove(middlegameFen, 2200, []);
+    expect(midBot.depthReached).toBeGreaterThanOrEqual(5);
     expect(midBot.nodesSearched).toBeGreaterThan(1000);
   });
 
@@ -120,7 +130,6 @@ describe('0x88 fastSearch correctness & speed', () => {
     );
     expect(posWithRep.repLen).toBe(9);
 
-    // Capture-promotion position: distinguish exd8=N+ vs exd8=Q+
     const promoFen = '3r2k1/4P3/5K2/8/8/8/8/8 w - - 0 1';
     const analysisKnight = analyzePlayerMove(promoFen, 'e7', 'd8', 'n');
     const analysisQueen = analyzePlayerMove(promoFen, 'e7', 'd8', 'q');

@@ -46,7 +46,7 @@ class LocalGPUAccelerator {
             const desc = adapter.info?.description || adapter.info?.vendor || 'Local WebGPU';
             this.capabilities = {
               ...this.capabilities,
-              gpuBackend: 'WebGPU Compute',
+              gpuBackend: 'WebGPU Adapter',
               gpuLabel: desc.trim() || 'Local WebGPU',
             };
             return;

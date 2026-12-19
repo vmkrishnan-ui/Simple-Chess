@@ -19,15 +19,17 @@ export const HowItAdaptsView: React.FC<HowItAdaptsViewProps> = ({
   const currentTemperature = Math.round(getRatingTemperatureCp(profile.challengeRating));
   const { targetDepth, maxQDepth } = getSearchProfileForRating(profile.challengeRating);
   const currentDepth =
-    targetDepth >= 5
-      ? '5 ply + deep tactical quiescence'
-      : targetDepth === 4
-        ? '4 ply + deep tactical quiescence'
-        : targetDepth === 3
-          ? '3 ply + tactical capture quiescence'
-          : targetDepth === 2 && maxQDepth >= 2
-            ? '2 ply + capture lookahead'
-            : '1 ply foundation evaluation';
+    targetDepth >= 6
+      ? '6 ply + deep tactical quiescence'
+      : targetDepth === 5
+        ? '5 ply + deep tactical quiescence'
+        : targetDepth === 4
+          ? '4 ply + tactical capture quiescence'
+          : targetDepth === 3
+            ? '3 ply + tactical capture quiescence'
+            : targetDepth === 2 && maxQDepth >= 2
+              ? '2 ply + capture lookahead'
+              : '1 ply foundation evaluation';
 
   return (
     <div className="max-w-4xl mx-auto px-4 sm:px-6 py-8 sm:py-10 space-y-10">
@@ -104,7 +106,7 @@ export const HowItAdaptsView: React.FC<HowItAdaptsViewProps> = ({
           <div>
             <p className="text-xs text-[#94A3B8]">Offline &amp; Local Hardware</p>
             <h2 className="mt-1 font-display text-lg font-semibold text-[#F8FAFC]">
-              100% On-Device CPU &amp; GPU Engine
+              100% On-Device Worker Engine &amp; 3D Graphics
             </h2>
           </div>
           <PWAInstallButton />
@@ -112,18 +114,18 @@ export const HowItAdaptsView: React.FC<HowItAdaptsViewProps> = ({
 
         <div className="mt-5 grid grid-cols-1 sm:grid-cols-3 gap-6">
           <div>
-            <p className="text-xs text-[#94A3B8]">Local CPU Pool</p>
+            <p className="text-xs text-[#94A3B8]">Search Worker Pool</p>
             <p className="mt-1 font-mono text-xl font-semibold tabular-nums text-[#F8FAFC]">
               {computeCapabilities.workerThreads}{' '}
               {computeCapabilities.workerThreads === 1 ? 'worker' : 'workers'}
             </p>
             <p className="mt-1 text-xs text-[#94A3B8] tabular-nums">
-              Across {computeCapabilities.cpuCores} logical CPU{' '}
-              {computeCapabilities.cpuCores === 1 ? 'core' : 'cores'}
+              Concurrent analysis &amp; bot search ({computeCapabilities.cpuCores} CPU{' '}
+              {computeCapabilities.cpuCores === 1 ? 'core' : 'cores'})
             </p>
           </div>
           <div>
-            <p className="text-xs text-[#94A3B8]">Local GPU Acceleration</p>
+            <p className="text-xs text-[#94A3B8]">3D Graphics Backend</p>
             <p className="mt-1 text-sm font-semibold text-[#F8FAFC] leading-snug">
               {computeCapabilities.gpuBackend}
             </p>
@@ -163,9 +165,10 @@ export const HowItAdaptsView: React.FC<HowItAdaptsViewProps> = ({
           </h2>
           <p className="mt-2 text-sm text-[#CBD5E1] leading-relaxed max-w-3xl">
             Inspired by Computerized Adaptive Testing and Glicko rating deviation, each profile
-            tracks an explicit uncertainty interval (RD). New or inconsistent profiles calibrate in
-            larger steps to find their true level quickly; as evidence accumulates, your baseline
-            stabilizes against lucky streaks or isolated slips.
+            tracks an explicit uncertainty interval (RD) along an internal 550–2300 difficulty
+            scale controlling search depth (1–6 ply) and move-selection precision. New or inconsistent
+            profiles calibrate in larger steps to find their true level quickly; as evidence
+            accumulates, your baseline stabilizes against lucky streaks or isolated slips.
           </p>
         </article>
 

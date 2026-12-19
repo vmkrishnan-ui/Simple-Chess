@@ -227,14 +227,14 @@ export interface ScoredMoveDTO {
 export interface LocalComputeCapabilities {
   cpuCores: number;
   workerThreads: number;
-  gpuBackend: 'WebGPU Compute' | 'WebGL2 Hardware' | 'Standard Compositor';
+  gpuBackend: 'WebGPU Adapter' | 'WebGL2 Hardware' | 'Standard Compositor';
   gpuLabel: string;
   offlineReady: boolean;
 }
 
 export interface EngineWorkerRequest {
   id: number;
-  type: 'ANALYZE_PLAYER_MOVE' | 'COMPUTE_BOT_MOVE' | 'EVALUATE_MOVE_SUBSET';
+  type: 'ANALYZE_PLAYER_MOVE' | 'COMPUTE_BOT_MOVE';
   fenBefore: string;
   fenAfter?: string;
   moveFrom?: string;
@@ -243,18 +243,12 @@ export interface EngineWorkerRequest {
   playerColor?: PieceColor;
   challengeRating: number;
   moveHistorySan?: string[];
-  moveSubsetSans?: string[];
 }
 
 export interface EngineWorkerResponse {
   id: number;
-  type: 'ANALYZE_PLAYER_MOVE' | 'COMPUTE_BOT_MOVE' | 'EVALUATE_MOVE_SUBSET';
+  type: 'ANALYZE_PLAYER_MOVE' | 'COMPUTE_BOT_MOVE';
   analysis?: PlayerMoveAnalysis;
   botMove?: BotMoveComputation;
-  subsetResult?: {
-    candidates: ScoredMoveDTO[];
-    depthReached: number;
-    nodesSearched: number;
-  };
   error?: string;
 }

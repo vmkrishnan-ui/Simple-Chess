@@ -2,7 +2,12 @@ import React, { useEffect, useMemo, useState } from 'react';
 import { Chess, Square } from 'chess.js';
 import { ArrowRight, CheckCircle2, Compass, RotateCcw } from 'lucide-react';
 import { engineClient } from '../engine/engineClient';
-import { formatReviewInterval, getDueDrills, type Sm2Grade } from '../engine/spacedRepetition';
+import {
+  formatReviewInterval,
+  getDueDrills,
+  isAcceptableDrillAlternative,
+  type Sm2Grade,
+} from '../engine/spacedRepetition';
 import type { MistakeDrillItem, PieceType, PlayerProfile } from '../types/chess';
 import { ChessBoard, type BoardRenderMode } from './ChessBoard';
 
@@ -85,11 +90,13 @@ export const PracticeDrillView: React.FC<PracticeDrillViewProps> = ({
     setBoardFen(chess.fen());
     setLastMove({ from, to });
 
-    // Fast exact match check against recorded best move
+    // Fast exact match or immediate checkmate check
+    const isImmediateMate = chess.isCheckmate();
     const isExactBest =
-      from === activeDrill.bestFrom &&
-      to === activeDrill.bestTo &&
-      (!applied.promotion || applied.san === activeDrill.bestSan);
+      isImmediateMate ||
+      (from === activeDrill.bestFrom &&
+        to === activeDrill.bestTo &&
+        (!applied.promotion || applied.san === activeDrill.bestSan));
 
     if (isExactBest) {
       const grade: Sm2Grade = hadWrongAttempt || showHint ? 3 : 5;
@@ -99,7 +106,9 @@ export const PracticeDrillView: React.FC<PracticeDrillViewProps> = ({
         status: 'solved',
         playedSan,
         grade,
-        tip: activeDrill.coachTip,
+        tip: isImmediateMate && (from !== activeDrill.bestFrom || to !== activeDrill.bestTo)
+          ? `Checkmate with ${playedSan}! Both this and ${activeDrill.bestSan} force an immediate finish.`
+          : activeDrill.coachTip,
       });
       return;
     }
@@ -115,7 +124,7 @@ export const PracticeDrillView: React.FC<PracticeDrillViewProps> = ({
         challengeRating: player.stats.careerRating,
       });
 
-      if (analysis.cpl <= 25) {
+      if (isAcceptableDrillAlternative({ playerColor: activeDrill.playerColor, analysis })) {
         const grade: Sm2Grade = hadWrongAttempt || showHint ? 3 : 4;
         onRecordDrillResult(activeDrill.id, grade);
         setSessionSolvedCount((c) => c + 1);

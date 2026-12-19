@@ -36,8 +36,9 @@ Significant live-game errors (`75+` centipawn loss) are automatically saved to a
 
 ### 4. Independent Family Profiles & 100% Offline Engine
 - **Local Multi-Profile Storage:** Parent, child, or multiple learners can share one device—each profile keeps its own Career Baseline, Rating Deviation, Recall Drills queue, match archive, and paused mid-game board in `localStorage`.
-- **On-Device Engine Only:** Powered by `chess.js` and a custom TypeScript alpha-beta + quiescence search running across a multi-core **Web Worker** pool, with optional **WebGPU** WGSL root move pre-scoring (falling back smoothly to WebGL2 / CPU).
-- **Installable Offline PWA:** Includes a Workbox service worker, Web App Manifest, and synthesized Web Audio API sound effects. Check detected CPU workers, GPU backend, and offline readiness anytime in **How It Adapts**.
+- **On-Device Engine Only:** Powered by a fast **0x88 integer board & alpha-beta/PVS + quiescence search** (`1–6 ply`) with Zobrist threefold repetition tracking and `chess.js` rule validation running concurrently across 2 background **Web Workers** (one for your move coaching, one for the opponent reply).
+- **Installable Offline PWA:** Includes a Workbox service worker, Web App Manifest, lazy-loaded Three.js **3D Classic** board, and synthesized Web Audio API sound effects. Check detected CPU workers, 3D graphics backend, and offline readiness anytime in **How It Adapts**.
+- **Adaptive Internal Rating Scale (`550–2300`):** Rating numbers track your ZPD progression and search horizon rather than external FIDE/USCF Elo calibration.
 
 ---
 
@@ -57,6 +58,7 @@ Requires [Node.js](https://nodejs.org/) v18+.
 npm install        # Install dependencies
 npm run dev        # Start local dev server at http://localhost:3000
 npm run lint       # Type-check with TypeScript (tsc --noEmit)
+npm test           # Run Vitest suite (perft, search, adaptive ZPD & SM-2)
 npm run build      # Build offline-ready production bundle into dist/
 npm run preview    # Preview the production build locally
 ```
@@ -79,15 +81,17 @@ To deploy to GitHub Pages, push to `main` and set **Settings → Pages → Sourc
     ├── types/
     │   └── chess.ts                  # Shared interfaces for games, profiles, ZPD/CAT & drills
     ├── engine/
-    │   ├── chessEngine.ts            # Alpha-beta search, quiescence, opening book & coaching
-    │   ├── adaptiveSystem.ts         # ZPD (85% rule), CAT (±RD) & multi-profile store
-    │   ├── spacedRepetition.ts       # SM-2 Recall Drills queue & scheduling logic
-    │   ├── engineClient.ts           # Multi-core Web Worker coordinator + GPU pre-scoring
+    │   ├── fastSearch.ts             # 0x88 board, PVS/NMP/LMR/quiescence & Zobrist repetition
+    │   ├── chessEngine.ts            # Rating tiers, opening book, deterministic CPL & coaching
+    │   ├── adaptiveSystem.ts         # ZPD (82% target), CAT (±RD) & backed-up multi-profile store
+    │   ├── spacedRepetition.ts       # SM-2 Recall Drills queue & priority eviction logic
+    │   ├── engineClient.ts           # Concurrent 2-worker coordinator with timeouts & fallback
     │   ├── engineWorker.ts           # Background Web Worker for non-blocking move search
-    │   └── gpuAccelerator.ts         # WebGPU WGSL pre-evaluator & WebGL2 capability probe
+    │   ├── gpuAccelerator.ts         # Hardware core count & WebGPU/WebGL2 display capability probe
+    │   └── __tests__/                # Vitest perft, tactical, ZPD/floor & SM-2 unit tests
     ├── components/
     │   ├── AppHeader.tsx             # Header bar, tab navigation & due drills counter
-    │   ├── ChessBoard.tsx            # Unified 3D Classic / 2D Classic board switcher
+    │   ├── ChessBoard.tsx            # Board switcher (lazy-loads 3D Classic Three.js bundle)
     │   ├── ChessBoard2D.tsx          # Classic 2D SVG board, coach arrows & promotion flow
     │   ├── ChessPiece.tsx            # Staunton SVG piece set (warm ivory & charcoal)
     │   ├── chess3d/                  # Three.js 3D board builder, camera, raycasting & pieces
@@ -115,9 +119,9 @@ To deploy to GitHub Pages, push to `main` and set **Settings → Pages → Sourc
 
 ## Tech Stack
 
-- **UI & 3D Graphics:** React 19, TypeScript, Tailwind CSS v4, Three.js, Lucide Icons
-- **Chess & Learning Engine:** `chess.js`, custom Web Worker alpha-beta search, WebGPU WGSL pre-scoring, ZPD + CAT (±RD) + SM-2 Recall Drills
-- **Offline & Audio:** Vite 8, `vite-plugin-pwa` (Workbox), Web Audio API
+- **UI & 3D Graphics:** React 19, TypeScript, Tailwind CSS v4, Three.js (lazy-loaded), Lucide Icons
+- **Chess & Learning Engine:** `chess.js`, custom 0x88 Web Worker PVS/quiescence search, ZPD + CAT (±RD) + SM-2 Recall Drills
+- **Offline, Audio & Tests:** Vite 8, `vite-plugin-pwa` (Workbox), Web Audio API, Vitest
 
 ---
 

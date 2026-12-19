@@ -16,10 +16,13 @@ import {
   addNewPlayerProfile,
   applyDrillOutcomeToProfile,
   applyRealTimeMoveAdaptation,
+  clearCorruptBackup,
   deletePlayerProfile,
   finalizeGameInProfile,
   getActivePlayerProfile,
   getChallengeStageLabel,
+  getCorruptBackupRaw,
+  hasCorruptBackup,
   loadProfilesStore,
   prepareStatsForNewGame,
   renamePlayerProfile,
@@ -102,6 +105,7 @@ export default function App() {
   const [isBotThinking, setIsBotThinking] = useState<boolean>(false);
   const [botError, setBotError] = useState<string | null>(null);
   const [storageError, setStorageError] = useState<string | null>(null);
+  const [hasStorageBackup, setHasStorageBackup] = useState<boolean>(() => hasCorruptBackup());
   const [isMuted, setIsMuted] = useState<boolean>(false);
   const [boardMode, setBoardMode] = useState<BoardRenderMode>(() => loadBoardMode());
   const [reset3DCameraTick, setReset3DCameraTick] = useState<number>(0);
@@ -126,10 +130,12 @@ export default function App() {
   const storeRef = useRef<ProfilesStore>(profilesStore);
   const boardOwnerIdRef = useRef<string>(profilesStore.activeProfileId);
   const movesRef = useRef<MoveRecord[]>(moves);
+  const gameStateRef = useRef<GamePhaseState>(gameState);
   const peakInGameRef = useRef<number>(peakInGameRating);
   const sparklineLenRef = useRef<number>(sessionSparkline.length);
   const saveTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const mountResumedRef = useRef<boolean>(false);
+  const pendingAnalysisRef = useRef<Promise<MoveRecord[]> | null>(null);
 
   useEffect(() => {
     storeRef.current = profilesStore;
@@ -171,6 +177,10 @@ export default function App() {
   useEffect(() => {
     movesRef.current = moves;
   }, [moves]);
+
+  useEffect(() => {
+    gameStateRef.current = gameState;
+  }, [gameState]);
 
   useEffect(() => {
     peakInGameRef.current = peakInGameRating;
@@ -220,17 +230,28 @@ export default function App() {
       finalMoves: MoveRecord[],
       color: PieceColor
     ) => {
+      gameStateRef.current = 'GAME_OVER';
+      pendingAnalysisRef.current = null;
       setGameState('GAME_OVER');
       setIsBotThinking(false);
       setConfirmingResign(false);
       soundEngine.playGameOver(result === 'win');
+
+      // Strip per-move rollback snapshots once a match ends to keep localStorage lean
+      const compactedMoves = finalMoves.some((m) => m.rollbackSnapshot)
+        ? finalMoves.map(({ rollbackSnapshot: _snap, ...rest }) => rest)
+        : finalMoves;
+      if (compactedMoves !== finalMoves) {
+        movesRef.current = compactedMoves;
+        setMoves(compactedMoves);
+      }
 
       const currentPlayer = getActivePlayerProfile(storeRef.current);
       const { nextProfile, summary } = finalizeGameInProfile(currentPlayer.stats, {
         playerColor: color,
         result,
         endReason,
-        moves: finalMoves,
+        moves: compactedMoves,
         startRating: gameStartRating,
         peakInGameRating: Math.max(peakInGameRef.current, currentPlayer.stats.challengeRating),
       });
@@ -353,6 +374,15 @@ export default function App() {
         else if (applied.captured) soundEngine.playCapture();
         else soundEngine.playMove();
 
+        // Await any still-in-flight player-move analysis before finalizing the game
+        if (chess.isGameOver() && pendingAnalysisRef.current) {
+          await pendingAnalysisRef.current;
+          if (token !== sessionTokenRef.current) return;
+          const reconciledMoves = movesRef.current;
+          checkAndHandleTerminal(chess, reconciledMoves, pColor);
+          return;
+        }
+
         checkAndHandleTerminal(chess, updatedMoves, pColor);
       } catch (err) {
         if (token !== sessionTokenRef.current) return;
@@ -367,11 +397,13 @@ export default function App() {
   const loadBoardIntoView = useCallback(
     (board: SavedActiveGame, player: PlayerProfile) => {
       engineClient.cancelPending();
+      pendingAnalysisRef.current = null;
       sessionTokenRef.current += 1;
       boardOwnerIdRef.current = player.id;
       const token = sessionTokenRef.current;
 
       movesRef.current = board.moves;
+      gameStateRef.current = board.gameState;
       setGameState(board.gameState);
       setPlayerColor(board.playerColor);
       setOrientation(board.orientation);
@@ -497,7 +529,11 @@ export default function App() {
         ratingDelta: 0,
       };
 
-      const movesWithPlayer = [...movesRef.current, pendingRecord];
+      // Only the latest player move needs a rollbackSnapshot for Retry Move
+      const compactedPrior = movesRef.current.map((m) =>
+        m.rollbackSnapshot ? (({ rollbackSnapshot: _snap, ...rest }) => rest)(m) : m
+      );
+      const movesWithPlayer = [...compactedPrior, pendingRecord];
       movesRef.current = movesWithPlayer;
       setFen(fenAfter);
       setMoves(movesWithPlayer);
@@ -517,7 +553,9 @@ export default function App() {
             moveHistorySan: sanHistoryBefore,
           });
 
-          if (token !== sessionTokenRef.current) return movesRef.current;
+          if (token !== sessionTokenRef.current || gameStateRef.current !== 'PLAYING') {
+            return movesRef.current;
+          }
 
           const latestPlayer = getActivePlayerProfile(storeRef.current);
           const playerEvalCp =
@@ -591,20 +629,26 @@ export default function App() {
           return updatedList;
         } catch {
           return movesRef.current;
+        } finally {
+          if (pendingAnalysisRef.current === analysisPromise) {
+            pendingAnalysisRef.current = null;
+          }
         }
       };
+
+      const analysisPromise = analyzeAndApply();
+      pendingAnalysisRef.current = analysisPromise;
 
       // If the player's move already ended the game (checkmate/stalemate/draw),
       // wait briefly for its deterministic analysis before finalizing summary stats.
       if (chess.isGameOver()) {
-        const finalMoves = await analyzeAndApply();
+        const finalMoves = await analysisPromise;
         if (token !== sessionTokenRef.current) return;
         checkAndHandleTerminal(chess, finalMoves, playerColor);
         return;
       }
 
       // Launch move analysis & opponent reply concurrently across the worker pool
-      void analyzeAndApply();
       triggerBotReply(
         fenAfter,
         movesWithPlayer,
@@ -1221,6 +1265,43 @@ export default function App() {
           onInspectTurningPoint={handleInspectTurningPoint}
           onDismiss={() => setShowSummaryModal(false)}
         />
+      )}
+      {hasStorageBackup && !storageError && (
+        <div
+          role="status"
+          className="fixed bottom-4 right-4 z-50 max-w-md rounded-lg bg-[#171E29] border border-[#F59E0B]/45 px-3.5 py-2.5 text-xs text-[#FDE68A] shadow-[0_12px_30px_rgba(3,7,18,0.55)] flex items-center justify-between gap-3"
+        >
+          <span>Previous profile data could not be parsed and was backed up locally.</span>
+          <div className="flex items-center gap-2 shrink-0">
+            <button
+              type="button"
+              onClick={() => {
+                const raw = getCorruptBackupRaw();
+                if (!raw) return;
+                const blob = new Blob([raw], { type: 'application/json' });
+                const url = URL.createObjectURL(blob);
+                const a = document.createElement('a');
+                a.href = url;
+                a.download = 'simple-chess-backup.json';
+                a.click();
+                URL.revokeObjectURL(url);
+              }}
+              className="text-[#F59E0B] hover:text-[#FBBF24] font-semibold"
+            >
+              Download
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                clearCorruptBackup();
+                setHasStorageBackup(false);
+              }}
+              className="text-[#CBD5E1] hover:text-white font-semibold"
+            >
+              Dismiss
+            </button>
+          </div>
+        </div>
       )}
       {storageError && (
         <div

@@ -358,6 +358,29 @@ export function saveProfilesStore(store: ProfilesStore): SaveStoreResult {
   }
 }
 
+export function getCorruptBackupRaw(): string | null {
+  if (typeof window === 'undefined' || !window.localStorage) return null;
+  try {
+    return window.localStorage.getItem(CORRUPT_BACKUP_KEY);
+  } catch {
+    return null;
+  }
+}
+
+export function hasCorruptBackup(): boolean {
+  const raw = getCorruptBackupRaw();
+  return typeof raw === 'string' && raw.length > 0;
+}
+
+export function clearCorruptBackup(): void {
+  if (typeof window === 'undefined' || !window.localStorage) return;
+  try {
+    window.localStorage.removeItem(CORRUPT_BACKUP_KEY);
+  } catch {
+    // Ignore cleanup errors
+  }
+}
+
 export function getActivePlayerProfile(store: ProfilesStore): PlayerProfile {
   return store.profiles.find((p) => p.id === store.activeProfileId) ?? store.profiles[0];
 }
