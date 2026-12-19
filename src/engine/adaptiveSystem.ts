@@ -31,6 +31,9 @@ const LEGACY_STORAGE_KEY = 'ascent_chess_profile_v1';
 export const PROFILES_STORAGE_KEY = 'ascent_chess_profiles_v2';
 export const CORRUPT_BACKUP_KEY = 'ascent_chess_profiles_corrupt_backup_v2';
 export const PRE_IMPORT_BACKUP_KEY = 'ascent_chess_pre_import_backup_v2';
+export const PRE_IMPORT_HISTORY_KEY = 'ascent_chess_pre_import_history_v2';
+export const ERROR_BOUNDARY_BACKUP_KEY = 'ascent_chess_error_boundary_backup_v2';
+export const MAX_PRE_IMPORT_SNAPSHOTS = 5;
 export const STORE_SCHEMA_VERSION = 2;
 export const INITIAL_RATING = 650;
 export const INITIAL_FLOOR = 580;
@@ -47,19 +50,40 @@ export interface SaveStoreResult {
   error?: string;
 }
 
+export type MergeCollisionPolicy = 'keep_current' | 'prefer_newer' | 'prefer_backup';
+
+export interface MergeConflictInfo {
+  id: string;
+  name: string;
+  currentGames: number;
+  backupGames: number;
+  currentLastPlayedAt: number;
+  backupLastPlayedAt: number;
+}
+
 export interface ImportPreviewResult {
   ok: boolean;
   store?: ProfilesStore;
   profilesCount: number;
   profileNames: string[];
+  conflicts: MergeConflictInfo[];
   warnings: string[];
   error?: string;
 }
 
 export interface ImportBackupOptions {
   mode?: 'merge' | 'replace';
+  onCollision?: MergeCollisionPolicy;
   currentStore?: ProfilesStore | null;
   backupCurrent?: boolean;
+}
+
+export interface PreImportSnapshot {
+  id: string;
+  savedAt: number;
+  label: string;
+  rawJson: string;
+  profileNames: string[];
 }
 
 export const PROFILE_ACCENTS = [
@@ -448,6 +472,121 @@ function sanitizeReviewQueue(
   return clean;
 }
 
+function sanitizeRollbackSnapshot(raw: unknown): PreMoveRollbackSnapshot | undefined {
+  if (!isPlainObject(raw)) return undefined;
+
+  if (
+    typeof raw.careerFloor !== 'number' ||
+    !Number.isFinite(raw.careerFloor) ||
+    raw.careerFloor < INITIAL_FLOOR ||
+    raw.careerFloor > MAX_RATING ||
+    typeof raw.inGameDelta !== 'number' ||
+    !Number.isFinite(raw.inGameDelta) ||
+    typeof raw.challengeRating !== 'number' ||
+    !Number.isFinite(raw.challengeRating) ||
+    raw.challengeRating < MIN_RATING ||
+    raw.challengeRating > MAX_RATING ||
+    typeof raw.ratingDeviation !== 'number' ||
+    !Number.isFinite(raw.ratingDeviation) ||
+    raw.ratingDeviation < MIN_RD ||
+    raw.ratingDeviation > MAX_RD ||
+    !isZpdZone(raw.zpdZone) ||
+    typeof raw.peakRating !== 'number' ||
+    !Number.isFinite(raw.peakRating) ||
+    raw.peakRating < MIN_RATING ||
+    raw.peakRating > MAX_RATING ||
+    typeof raw.totalMovesPlayed !== 'number' ||
+    !Number.isInteger(raw.totalMovesPlayed) ||
+    raw.totalMovesPlayed < 0 ||
+    typeof raw.rollingAccuracy !== 'number' ||
+    !Number.isFinite(raw.rollingAccuracy) ||
+    raw.rollingAccuracy < 0 ||
+    raw.rollingAccuracy > 100 ||
+    typeof raw.rollingCpl !== 'number' ||
+    !Number.isFinite(raw.rollingCpl) ||
+    raw.rollingCpl < 0 ||
+    typeof raw.prevTimelineLength !== 'number' ||
+    !Number.isInteger(raw.prevTimelineLength) ||
+    raw.prevTimelineLength < 0 ||
+    raw.prevTimelineLength > MAX_TIMELINE_POINTS ||
+    typeof raw.prevPeakInGameRating !== 'number' ||
+    !Number.isFinite(raw.prevPeakInGameRating) ||
+    raw.prevPeakInGameRating < MIN_RATING ||
+    raw.prevPeakInGameRating > MAX_RATING ||
+    typeof raw.prevSparklineLength !== 'number' ||
+    !Number.isInteger(raw.prevSparklineLength) ||
+    raw.prevSparklineLength < 0 ||
+    raw.prevSparklineLength > MAX_TIMELINE_POINTS
+  ) {
+    return undefined;
+  }
+
+  if (!isPlainObject(raw.skills)) return undefined;
+  const { opening, tactics, endgame, consistency } = raw.skills;
+  if (
+    typeof opening !== 'number' ||
+    !Number.isFinite(opening) ||
+    opening < 0 ||
+    opening > 99 ||
+    typeof tactics !== 'number' ||
+    !Number.isFinite(tactics) ||
+    tactics < 0 ||
+    tactics > 99 ||
+    typeof endgame !== 'number' ||
+    !Number.isFinite(endgame) ||
+    endgame < 0 ||
+    endgame > 99 ||
+    typeof consistency !== 'number' ||
+    !Number.isFinite(consistency) ||
+    consistency < 0 ||
+    consistency > 99
+  ) {
+    return undefined;
+  }
+
+  let evictedTimelineHead: RatingPoint | undefined;
+  if (raw.evictedTimelineHead !== undefined) {
+    const cleanHead = sanitizeRatingPoint(raw.evictedTimelineHead);
+    if (!cleanHead) return undefined;
+    evictedTimelineHead = cleanHead;
+  }
+
+  let drillChange: PreMoveRollbackSnapshot['drillChange'];
+  if (raw.drillChange !== undefined) {
+    if (!isPlainObject(raw.drillChange)) return undefined;
+    if (raw.drillChange.type === 'inserted') {
+      if (typeof raw.drillChange.id !== 'string' || raw.drillChange.id.trim().length === 0) {
+        return undefined;
+      }
+      drillChange = { type: 'inserted', id: raw.drillChange.id };
+    } else if (raw.drillChange.type === 'updated') {
+      const cleanItem = sanitizeDrillItem(raw.drillChange.previousItem);
+      if (!cleanItem) return undefined;
+      drillChange = { type: 'updated', previousItem: cleanItem };
+    } else {
+      return undefined;
+    }
+  }
+
+  return {
+    careerFloor: raw.careerFloor,
+    inGameDelta: raw.inGameDelta,
+    challengeRating: raw.challengeRating,
+    ratingDeviation: raw.ratingDeviation,
+    zpdZone: raw.zpdZone,
+    peakRating: raw.peakRating,
+    totalMovesPlayed: raw.totalMovesPlayed,
+    rollingAccuracy: raw.rollingAccuracy,
+    rollingCpl: raw.rollingCpl,
+    skills: { opening, tactics, endgame, consistency },
+    prevTimelineLength: raw.prevTimelineLength,
+    evictedTimelineHead,
+    drillChange,
+    prevPeakInGameRating: raw.prevPeakInGameRating,
+    prevSparklineLength: raw.prevSparklineLength,
+  };
+}
+
 function sanitizeMoveRecord(raw: unknown): MoveRecord | null {
   if (!isPlainObject(raw)) return null;
   if (
@@ -498,14 +637,7 @@ function sanitizeMoveRecord(raw: unknown): MoveRecord | null {
       MAX_RATING
     ),
     ratingDelta: Math.round(finiteNumber(raw.ratingDelta, 0)),
-    // Drop persisted rollbackSnapshots on load/import if malformed, keep if structurally valid
-    rollbackSnapshot:
-      isPlainObject(raw.rollbackSnapshot) &&
-      typeof raw.rollbackSnapshot.challengeRating === 'number' &&
-      isZpdZone(raw.rollbackSnapshot.zpdZone) &&
-      isPlainObject(raw.rollbackSnapshot.skills)
-        ? (raw.rollbackSnapshot as unknown as PreMoveRollbackSnapshot)
-        : undefined,
+    rollbackSnapshot: sanitizeRollbackSnapshot(raw.rollbackSnapshot),
   };
 }
 
@@ -911,20 +1043,123 @@ export function clearCorruptBackup(): void {
   }
 }
 
-function savePreImportBackup(currentStore?: ProfilesStore | null): void {
+export function getPreImportSnapshots(): PreImportSnapshot[] {
+  if (typeof window === 'undefined' || !window.localStorage) return [];
+  try {
+    const rawHistory = window.localStorage.getItem(PRE_IMPORT_HISTORY_KEY);
+    if (rawHistory) {
+      const parsed = JSON.parse(rawHistory) as unknown;
+      if (Array.isArray(parsed)) {
+        const clean = parsed.filter(
+          (entry): entry is PreImportSnapshot =>
+            isPlainObject(entry) &&
+            typeof entry.id === 'string' &&
+            typeof entry.savedAt === 'number' &&
+            typeof entry.rawJson === 'string' &&
+            Array.isArray(entry.profileNames)
+        );
+        if (clean.length > 0) return clean;
+      }
+    }
+
+    const rawSingle = window.localStorage.getItem(PRE_IMPORT_BACKUP_KEY);
+    if (rawSingle) {
+      const parsed = JSON.parse(rawSingle) as Partial<ProfilesStore>;
+      const normalized = normalizeProfilesPayload(parsed);
+      if (normalized) {
+        return [
+          {
+            id: 'legacy_pre_import',
+            savedAt: Date.now(),
+            label: 'Previous snapshot',
+            rawJson: rawSingle,
+            profileNames: normalized.profiles.map((p) => p.name),
+          },
+        ];
+      }
+    }
+  } catch {
+    // Ignore storage read errors
+  }
+  return [];
+}
+
+function savePreImportBackup(currentStore?: ProfilesStore | null, label = 'Before import'): void {
   if (typeof window === 'undefined' || !window.localStorage) return;
   try {
-    if (currentStore && Array.isArray(currentStore.profiles) && currentStore.profiles.length > 0) {
-      window.localStorage.setItem(PRE_IMPORT_BACKUP_KEY, JSON.stringify(currentStore));
-      return;
+    let storeToSave = currentStore;
+    let rawJson = '';
+    if (storeToSave && Array.isArray(storeToSave.profiles) && storeToSave.profiles.length > 0) {
+      rawJson = JSON.stringify(storeToSave);
+    } else {
+      const existingRaw = window.localStorage.getItem(PROFILES_STORAGE_KEY);
+      if (!existingRaw) return;
+      rawJson = existingRaw;
+      try {
+        storeToSave = normalizeProfilesPayload(JSON.parse(existingRaw) as Partial<ProfilesStore>);
+      } catch {
+        storeToSave = null;
+      }
     }
-    const existingRaw = window.localStorage.getItem(PROFILES_STORAGE_KEY);
-    if (existingRaw) {
-      window.localStorage.setItem(PRE_IMPORT_BACKUP_KEY, existingRaw);
-    }
+    if (!rawJson) return;
+
+    const prev = getPreImportSnapshots();
+    window.localStorage.setItem(PRE_IMPORT_BACKUP_KEY, rawJson);
+
+    const entry: PreImportSnapshot = {
+      id: `pre_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+      savedAt: Date.now(),
+      label,
+      rawJson,
+      profileNames: storeToSave ? storeToSave.profiles.map((p) => p.name) : ['Saved profiles'],
+    };
+    const next = [entry, ...prev].slice(0, MAX_PRE_IMPORT_SNAPSHOTS);
+    window.localStorage.setItem(PRE_IMPORT_HISTORY_KEY, JSON.stringify(next));
   } catch {
     // Ignore backup quota errors
   }
+}
+
+export function restorePreImportSnapshot(snapshotId?: string): {
+  ok: boolean;
+  store?: ProfilesStore;
+  error?: string;
+} {
+  if (typeof window === 'undefined' || !window.localStorage) {
+    return { ok: false, error: 'Local storage unavailable.' };
+  }
+  const snapshots = getPreImportSnapshots();
+  if (snapshots.length === 0) {
+    return { ok: false, error: 'No pre-import snapshot is available.' };
+  }
+  const target = snapshotId
+    ? snapshots.find((s) => s.id === snapshotId) ?? snapshots[0]
+    : snapshots[0];
+
+  const preview = previewProfilesImportFromJson(target.rawJson);
+  if (!preview.ok || !preview.store) {
+    return { ok: false, error: preview.error ?? 'Saved snapshot could not be restored.' };
+  }
+
+  const saved = saveProfilesStore(preview.store);
+  if (!saved.ok) {
+    return { ok: false, error: saved.error };
+  }
+
+  try {
+    const remaining = snapshots.filter((s) => s.id !== target.id);
+    if (remaining.length > 0) {
+      window.localStorage.setItem(PRE_IMPORT_HISTORY_KEY, JSON.stringify(remaining));
+      window.localStorage.setItem(PRE_IMPORT_BACKUP_KEY, remaining[0].rawJson);
+    } else {
+      window.localStorage.removeItem(PRE_IMPORT_HISTORY_KEY);
+      window.localStorage.removeItem(PRE_IMPORT_BACKUP_KEY);
+    }
+  } catch {
+    // Ignore cleanup failure
+  }
+
+  return { ok: true, store: preview.store };
 }
 
 function readExistingStoreForMerge(explicitCurrent?: ProfilesStore | null): ProfilesStore | null {
@@ -941,13 +1176,32 @@ function readExistingStoreForMerge(explicitCurrent?: ProfilesStore | null): Prof
   }
 }
 
-function mergeProfilesStores(existing: ProfilesStore, incoming: ProfilesStore): ProfilesStore {
+function pickCollisionWinner(
+  current: PlayerProfile,
+  incoming: PlayerProfile,
+  onCollision: MergeCollisionPolicy
+): PlayerProfile {
+  if (onCollision === 'prefer_backup') return incoming;
+  if (onCollision === 'prefer_newer') {
+    if (incoming.lastPlayedAt !== current.lastPlayedAt) {
+      return incoming.lastPlayedAt > current.lastPlayedAt ? incoming : current;
+    }
+    return incoming.stats.totalGamesPlayed > current.stats.totalGamesPlayed ? incoming : current;
+  }
+  return current;
+}
+
+function mergeProfilesStores(
+  existing: ProfilesStore,
+  incoming: ProfilesStore,
+  onCollision: MergeCollisionPolicy = 'keep_current'
+): ProfilesStore {
   const incomingById = new Map(incoming.profiles.map((p) => [p.id, p]));
   const merged: PlayerProfile[] = existing.profiles.map((p) => {
     const match = incomingById.get(p.id);
     if (match) {
       incomingById.delete(p.id);
-      return match;
+      return pickCollisionWinner(p, match, onCollision);
     }
     return p;
   });
@@ -958,14 +1212,24 @@ function mergeProfilesStores(existing: ProfilesStore, incoming: ProfilesStore): 
     }
   }
 
+  const nextActiveId =
+    onCollision === 'keep_current'
+      ? existing.activeProfileId
+      : merged.some((p) => p.id === incoming.activeProfileId)
+        ? incoming.activeProfileId
+        : existing.activeProfileId;
+
   return {
     schemaVersion: STORE_SCHEMA_VERSION,
-    activeProfileId: incoming.activeProfileId,
+    activeProfileId: nextActiveId,
     profiles: merged,
   };
 }
 
-export function previewProfilesImportFromJson(rawJson: string): ImportPreviewResult {
+export function previewProfilesImportFromJson(
+  rawJson: string,
+  currentStore?: ProfilesStore | null
+): ImportPreviewResult {
   try {
     const parsed = JSON.parse(rawJson) as unknown;
     if (!isPlainObject(parsed)) {
@@ -973,6 +1237,7 @@ export function previewProfilesImportFromJson(rawJson: string): ImportPreviewRes
         ok: false,
         profilesCount: 0,
         profileNames: [],
+        conflicts: [],
         warnings: [],
         error: 'Backup JSON does not contain valid profile data.',
       };
@@ -999,9 +1264,27 @@ export function previewProfilesImportFromJson(rawJson: string): ImportPreviewRes
         ok: false,
         profilesCount: 0,
         profileNames: [],
+        conflicts: [],
         warnings,
         error: 'No recoverable player profiles found in backup JSON.',
       };
+    }
+
+    const existing = readExistingStoreForMerge(currentStore);
+    const existingById = new Map((existing?.profiles ?? []).map((p) => [p.id, p]));
+    const conflicts: MergeConflictInfo[] = [];
+    for (const incoming of candidate.profiles) {
+      const current = existingById.get(incoming.id);
+      if (current) {
+        conflicts.push({
+          id: current.id,
+          name: current.name,
+          currentGames: current.stats.totalGamesPlayed,
+          backupGames: incoming.stats.totalGamesPlayed,
+          currentLastPlayedAt: current.lastPlayedAt,
+          backupLastPlayedAt: incoming.lastPlayedAt,
+        });
+      }
     }
 
     return {
@@ -1009,6 +1292,7 @@ export function previewProfilesImportFromJson(rawJson: string): ImportPreviewRes
       store: candidate,
       profilesCount: candidate.profiles.length,
       profileNames: candidate.profiles.map((p) => p.name),
+      conflicts,
       warnings,
     };
   } catch {
@@ -1016,6 +1300,7 @@ export function previewProfilesImportFromJson(rawJson: string): ImportPreviewRes
       ok: false,
       profilesCount: 0,
       profileNames: [],
+      conflicts: [],
       warnings: [],
       error: 'Backup file could not be parsed as valid JSON.',
     };
@@ -1031,21 +1316,25 @@ export function importProfilesStoreFromJson(
   warnings?: string[];
   error?: string;
 } {
-  const preview = previewProfilesImportFromJson(rawJson);
+  const existingStore = readExistingStoreForMerge(options.currentStore);
+  const preview = previewProfilesImportFromJson(rawJson, existingStore);
   if (!preview.ok || !preview.store) {
     return { ok: false, error: preview.error, warnings: preview.warnings };
   }
 
   const mode = options.mode ?? 'merge';
-  const existingStore = readExistingStoreForMerge(options.currentStore);
+  const onCollision = options.onCollision ?? 'keep_current';
 
   if (options.backupCurrent !== false) {
-    savePreImportBackup(existingStore);
+    savePreImportBackup(
+      existingStore,
+      mode === 'replace' ? 'Before Replace All' : 'Before Merge Import'
+    );
   }
 
   const finalStore =
     mode === 'merge' && existingStore
-      ? mergeProfilesStores(existingStore, preview.store)
+      ? mergeProfilesStores(existingStore, preview.store, onCollision)
       : preview.store;
 
   const saved = saveProfilesStore(finalStore);

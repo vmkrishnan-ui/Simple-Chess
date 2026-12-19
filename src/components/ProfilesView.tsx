@@ -1,9 +1,11 @@
 import React, { useRef, useState } from 'react';
-import { Check, Pencil, Plus, Trash2, Upload, User } from 'lucide-react';
+import { Check, Download, Pencil, Plus, RotateCcw, Trash2, Upload, User } from 'lucide-react';
 import {
   getChallengeStageLabel,
   previewProfilesImportFromJson,
   type ImportPreviewResult,
+  type MergeCollisionPolicy,
+  type PreImportSnapshot,
 } from '../engine/adaptiveSystem';
 import type { PlayerProfile } from '../types/chess';
 import { getProfileInitials } from '../utils/chessHelpers';
@@ -11,14 +13,17 @@ import { getProfileInitials } from '../utils/chessHelpers';
 interface ProfilesViewProps {
   profiles: PlayerProfile[];
   activeProfileId: string;
+  preImportSnapshots?: PreImportSnapshot[];
   onCreateProfile: (name: string) => void;
   onSelectProfile: (profileId: string) => void;
   onRenameProfile: (profileId: string, newName: string) => void;
   onDeleteProfile: (profileId: string) => void;
   onImportBackup?: (
     rawJson: string,
-    mode: 'merge' | 'replace'
+    mode: 'merge' | 'replace',
+    onCollision?: MergeCollisionPolicy
   ) => { ok: boolean; error?: string };
+  onUndoImport?: (snapshotId: string) => { ok: boolean; error?: string };
   onReturnToBoard: () => void;
 }
 
@@ -36,11 +41,13 @@ function formatRelativeDate(ts: number): string {
 export const ProfilesView: React.FC<ProfilesViewProps> = ({
   profiles,
   activeProfileId,
+  preImportSnapshots = [],
   onCreateProfile,
   onSelectProfile,
   onRenameProfile,
   onDeleteProfile,
   onImportBackup,
+  onUndoImport,
   onReturnToBoard,
 }) => {
   const [newName, setNewName] = useState('');
@@ -48,11 +55,15 @@ export const ProfilesView: React.FC<ProfilesViewProps> = ({
   const [editingName, setEditingName] = useState('');
   const [deletingId, setDeletingId] = useState<string | null>(null);
   const [importFeedback, setImportFeedback] = useState<string | null>(null);
+  const [selectedSnapshotId, setSelectedSnapshotId] = useState<string>('');
   const [pendingImport, setPendingImport] = useState<{
     rawJson: string;
     preview: ImportPreviewResult;
   } | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+
+  const activeSnapshot =
+    preImportSnapshots.find((s) => s.id === selectedSnapshotId) ?? preImportSnapshots[0];
 
   const handleFileChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
@@ -60,7 +71,10 @@ export const ProfilesView: React.FC<ProfilesViewProps> = ({
     if (!file || !onImportBackup) return;
     try {
       const raw = await file.text();
-      const preview = previewProfilesImportFromJson(raw);
+      const preview = previewProfilesImportFromJson(raw, {
+        activeProfileId,
+        profiles,
+      });
       if (!preview.ok) {
         setPendingImport(null);
         setImportFeedback(preview.error ?? 'Backup file could not be imported.');
@@ -74,19 +88,34 @@ export const ProfilesView: React.FC<ProfilesViewProps> = ({
     }
   };
 
-  const confirmImport = (mode: 'merge' | 'replace') => {
+  const confirmImport = (
+    mode: 'merge' | 'replace',
+    onCollision: MergeCollisionPolicy = 'keep_current'
+  ) => {
     if (!pendingImport || !onImportBackup) return;
-    const res = onImportBackup(pendingImport.rawJson, mode);
+    const res = onImportBackup(pendingImport.rawJson, mode, onCollision);
     if (res.ok) {
       setImportFeedback(
         mode === 'merge'
-          ? 'Backup merged with existing profiles.'
+          ? onCollision === 'prefer_backup'
+            ? 'Backup merged (backup overwritten matching IDs).'
+            : 'Backup merged while keeping your current matching profiles.'
           : 'Profiles replaced from backup (previous state backed up locally).'
       );
       setPendingImport(null);
     } else {
       setImportFeedback(res.error ?? 'Import failed.');
     }
+  };
+
+  const handleDownloadSnapshot = (snapshot: PreImportSnapshot) => {
+    const blob = new Blob([snapshot.rawJson], { type: 'application/json' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `simple-chess-pre-import-${new Date(snapshot.savedAt).toISOString().slice(0, 10)}.json`;
+    a.click();
+    URL.revokeObjectURL(url);
   };
 
   const handleCreateSubmit = (e: React.FormEvent) => {
@@ -183,7 +212,7 @@ export const ProfilesView: React.FC<ProfilesViewProps> = ({
             </span>
           </div>
           {onImportBackup && (
-            <div className="flex items-center gap-3">
+            <div className="flex flex-wrap items-center gap-3">
               {importFeedback && (
                 <span className="text-xs text-[#F59E0B]">{importFeedback}</span>
               )}
@@ -206,6 +235,61 @@ export const ProfilesView: React.FC<ProfilesViewProps> = ({
           )}
         </div>
 
+        {activeSnapshot && onUndoImport && (
+          <div className="bg-[#111722] border border-slate-300/12 rounded-xl px-4 py-3 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+            <div className="flex flex-wrap items-center gap-2 text-xs text-[#CBD5E1]">
+              <span className="font-medium text-[#F8FAFC]">Pre-import snapshot</span>
+              <span className="text-[#64748B]" aria-hidden="true">
+                ·
+              </span>
+              {preImportSnapshots.length > 1 ? (
+                <select
+                  aria-label="Select pre-import snapshot"
+                  value={activeSnapshot.id}
+                  onChange={(e) => setSelectedSnapshotId(e.target.value)}
+                  className="bg-[#171E29] border border-slate-300/15 rounded px-2 py-1 text-xs text-[#F8FAFC] focus:outline-none focus:border-[#F59E0B]"
+                >
+                  {preImportSnapshots.map((snap) => (
+                    <option key={snap.id} value={snap.id}>
+                      {snap.label} ({formatRelativeDate(snap.savedAt)} · {snap.profileNames.join(', ')})
+                    </option>
+                  ))}
+                </select>
+              ) : (
+                <span className="text-[#94A3B8]">
+                  {activeSnapshot.label} ({formatRelativeDate(activeSnapshot.savedAt)}) ·{' '}
+                  {activeSnapshot.profileNames.join(', ')}
+                </span>
+              )}
+            </div>
+            <div className="flex items-center gap-2 shrink-0">
+              <button
+                type="button"
+                onClick={() => {
+                  const res = onUndoImport(activeSnapshot.id);
+                  setImportFeedback(
+                    res.ok
+                      ? 'Restored pre-import snapshot.'
+                      : res.error ?? 'Could not restore snapshot.'
+                  );
+                }}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-[#10B981] border border-[#10B981]/30 rounded-lg hover:bg-[#10B981]/10 transition-colors whitespace-nowrap"
+              >
+                <RotateCcw className="w-3.5 h-3.5" />
+                Undo Import
+              </button>
+              <button
+                type="button"
+                onClick={() => handleDownloadSnapshot(activeSnapshot)}
+                className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium text-[#CBD5E1] border border-slate-300/15 rounded-lg hover:text-[#F8FAFC] hover:bg-white/5 transition-colors whitespace-nowrap"
+              >
+                <Download className="w-3.5 h-3.5" />
+                Download Snapshot
+              </button>
+            </div>
+          </div>
+        )}
+
         {pendingImport && (
           <div
             role="region"
@@ -223,17 +307,26 @@ export const ProfilesView: React.FC<ProfilesViewProps> = ({
                 </p>
                 <p className="mt-1 text-xs text-[#94A3B8]">
                   Choose whether to merge with your current saved players or replace them. A
-                  pre-import snapshot of your current data is saved automatically.
+                  restorable pre-import snapshot of your current data is saved automatically.
                 </p>
               </div>
               <div className="flex flex-wrap items-center gap-2 shrink-0">
                 <button
                   type="button"
-                  onClick={() => confirmImport('merge')}
+                  onClick={() => confirmImport('merge', 'keep_current')}
                   className="px-3 py-1.5 text-xs font-semibold bg-[#10B981] text-[#0B0F17] rounded-lg hover:bg-[#34D399] transition-colors whitespace-nowrap"
                 >
                   Merge (Keep Current)
                 </button>
+                {pendingImport.preview.conflicts.length > 0 && (
+                  <button
+                    type="button"
+                    onClick={() => confirmImport('merge', 'prefer_backup')}
+                    className="px-3 py-1.5 text-xs font-semibold bg-[#38BDF8] text-[#0B0F17] rounded-lg hover:bg-[#7DD3FC] transition-colors whitespace-nowrap"
+                  >
+                    Merge (Backup Wins)
+                  </button>
+                )}
                 <button
                   type="button"
                   onClick={() => confirmImport('replace')}
@@ -250,6 +343,18 @@ export const ProfilesView: React.FC<ProfilesViewProps> = ({
                 </button>
               </div>
             </div>
+            {pendingImport.preview.conflicts.length > 0 && (
+              <p className="text-xs text-[#7DD3FC] border-t border-slate-300/10 pt-2">
+                Matching profile IDs found:{' '}
+                {pendingImport.preview.conflicts
+                  .map(
+                    (c) =>
+                      `${c.name} (current: ${c.currentGames} games, backup: ${c.backupGames} games)`
+                  )
+                  .join('; ')}
+                . &ldquo;Merge (Keep Current)&rdquo; keeps your existing copy on matches.
+              </p>
+            )}
             {pendingImport.preview.warnings.length > 0 && (
               <p className="text-xs text-[#FDE68A] border-t border-slate-300/10 pt-2">
                 Repaired during validation: {pendingImport.preview.warnings.join(' ')}

@@ -8,6 +8,7 @@ import {
   createInitialAdaptiveStats,
   createPlayerProfileObject,
   finalizeGameInProfile,
+  getPreImportSnapshots,
   importProfilesStoreFromJson,
   INITIAL_FLOOR,
   INITIAL_RATING,
@@ -15,6 +16,7 @@ import {
   PRE_IMPORT_BACKUP_KEY,
   previewProfilesImportFromJson,
   PROFILES_STORAGE_KEY,
+  restorePreImportSnapshot,
   revertRealTimeMoveAdaptation,
   saveProfilesStore,
   STORE_SCHEMA_VERSION,
@@ -276,11 +278,14 @@ describe('Adaptive difficulty & persistence invariants', () => {
     expect(saveRes.error).toBeTruthy();
     window.localStorage.setItem = origSetItem;
 
-    // Backup JSON import restores valid profiles while retaining corrupt backup until user dismisses
-    const restored = importProfilesStoreFromJson(JSON.stringify({
-      activeProfileId: loaded.activeProfileId,
-      profiles: [{ ...loaded.profiles[0], name: 'Recovered Player' }],
-    }));
+    // Backup JSON restore replaces reset store while retaining corrupt backup until user dismisses
+    const restored = importProfilesStoreFromJson(
+      JSON.stringify({
+        activeProfileId: loaded.activeProfileId,
+        profiles: [{ ...loaded.profiles[0], name: 'Recovered Player' }],
+      }),
+      { mode: 'replace' }
+    );
     expect(restored.ok).toBe(true);
     expect(restored.store?.profiles[0].name).toBe('Recovered Player');
     expect(window.localStorage.getItem(CORRUPT_BACKUP_KEY)).toBe(corruptRaw);
@@ -413,5 +418,119 @@ describe('Adaptive difficulty & persistence invariants', () => {
     const preImportRaw = window.localStorage.getItem(PRE_IMPORT_BACKUP_KEY);
     expect(preImportRaw).toBeTruthy();
     expect(JSON.parse(preImportRaw!).profiles[0].name).toBe('MyRealProgress');
+  });
+
+  it('keeps current profile on ID collision during Merge (Keep Current), maintains multi-slot snapshots, and strips tampered rollbackSnapshots', () => {
+    const current = createPlayerProfileObject('Player One', 0);
+    current.id = 'shared_id_1';
+    current.stats.totalGamesPlayed = 30;
+    current.stats.careerRating = 1480;
+    const currentStore = {
+      schemaVersion: STORE_SCHEMA_VERSION,
+      activeProfileId: current.id,
+      profiles: [current],
+    };
+    saveProfilesStore(currentStore);
+
+    // Backup shares the same profile ID but only has 2 games + a brand new second profile
+    const staleMatchingProfile = createPlayerProfileObject('Player One Old', 0);
+    staleMatchingProfile.id = 'shared_id_1';
+    staleMatchingProfile.stats.totalGamesPlayed = 2;
+    staleMatchingProfile.stats.careerRating = 700;
+    const newProfileFromBackup = createPlayerProfileObject('Guest Two', 1);
+    newProfileFromBackup.id = 'new_id_2';
+
+    const backup1Json = JSON.stringify({
+      schemaVersion: STORE_SCHEMA_VERSION,
+      activeProfileId: staleMatchingProfile.id,
+      profiles: [staleMatchingProfile, newProfileFromBackup],
+    });
+
+    const preview = previewProfilesImportFromJson(backup1Json, currentStore);
+    expect(preview.ok).toBe(true);
+    expect(preview.conflicts).toHaveLength(1);
+    expect(preview.conflicts[0].currentGames).toBe(30);
+    expect(preview.conflicts[0].backupGames).toBe(2);
+
+    // Merge with default keep_current preserves the 30-game profile while adding Guest Two
+    const merged = importProfilesStoreFromJson(backup1Json, {
+      currentStore,
+      mode: 'merge',
+      onCollision: 'keep_current',
+    });
+    expect(merged.ok).toBe(true);
+    const preserved = merged.store!.profiles.find((p) => p.id === 'shared_id_1')!;
+    expect(preserved.stats.totalGamesPlayed).toBe(30);
+    expect(preserved.stats.careerRating).toBe(1480);
+    expect(merged.store!.profiles.some((p) => p.id === 'new_id_2')).toBe(true);
+
+    // Perform a second import with a tampered rollbackSnapshot (negative prevTimelineLength & invalid drillChange)
+    const tamperedBackup = createPlayerProfileObject('Tampered', 2);
+    tamperedBackup.activeGame = {
+      fen: 'rnbqkbnr/pppppppp/8/8/4P3/8/PPPP1PPP/RNBQKBNR b KQkq - 0 1',
+      playerColor: 'w',
+      orientation: 'w',
+      gameStartRating: 650,
+      peakInGameRating: 650,
+      sessionSparkline: [{ step: 0, rating: 650, accuracy: 74, label: 'Start' }],
+      gameState: 'PLAYING',
+      lastCompletedSummary: null,
+      moves: [
+        {
+          id: 'ply_1',
+          ply: 1,
+          moveNumber: 1,
+          color: 'w',
+          san: 'e4',
+          from: 'e2',
+          to: 'e4',
+          piece: 'p',
+          fenBefore: 'rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1',
+          fenAfter: 'rnbqkbnr/pppppppp/8/8/4P3/8/PPPP1PPP/RNBQKBNR b KQkq - 0 1',
+          evalCpWhite: 20,
+          isPlayerMove: true,
+          challengeRatingAfter: 650,
+          ratingDelta: 0,
+          rollbackSnapshot: {
+            careerFloor: 580,
+            inGameDelta: 0,
+            challengeRating: 650,
+            ratingDeviation: 140,
+            zpdZone: 'optimal_zpd',
+            peakRating: 650,
+            totalMovesPlayed: 0,
+            rollingAccuracy: 74,
+            rollingCpl: 80,
+            skills: { opening: 50, tactics: 50, endgame: 50, consistency: 50 },
+            prevTimelineLength: -5,
+            drillChange: { type: 'inserted', id: '' },
+            prevPeakInGameRating: 650,
+            prevSparklineLength: 1,
+          },
+        },
+      ],
+    };
+
+    const secondImport = importProfilesStoreFromJson(
+      JSON.stringify({
+        schemaVersion: STORE_SCHEMA_VERSION,
+        activeProfileId: tamperedBackup.id,
+        profiles: [tamperedBackup],
+      }),
+      { currentStore: merged.store, mode: 'replace' }
+    );
+    expect(secondImport.ok).toBe(true);
+    // Malformed rollbackSnapshot was stripped while valid move record remained
+    expect(secondImport.store!.profiles[0].activeGame?.moves[0].rollbackSnapshot).toBeUndefined();
+
+    // Two snapshots are preserved (second import did NOT wipe the first snapshot)
+    const snapshots = getPreImportSnapshots();
+    expect(snapshots.length).toBe(2);
+
+    // Undo restoring the older initial snapshot brings back the original 30-game single-profile store
+    const undo = restorePreImportSnapshot(snapshots[1].id);
+    expect(undo.ok).toBe(true);
+    expect(undo.store?.profiles).toHaveLength(1);
+    expect(undo.store?.profiles[0].stats.totalGamesPlayed).toBe(30);
   });
 });

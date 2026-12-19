@@ -22,6 +22,7 @@ import {
   getActivePlayerProfile,
   getChallengeStageLabel,
   getCorruptBackupRaw,
+  getPreImportSnapshots,
   hasCorruptBackup,
   importProfilesStoreFromJson,
   loadProfilesStore,
@@ -29,10 +30,13 @@ import {
   previewProfilesImportFromJson,
   renamePlayerProfile,
   resetPlayerProfileStats,
+  restorePreImportSnapshot,
   revertRealTimeMoveAdaptation,
   saveProfilesStore,
   updateProfileInStore,
   type ImportPreviewResult,
+  type MergeCollisionPolicy,
+  type PreImportSnapshot,
 } from './engine/adaptiveSystem';
 import { evaluatePositionWhite } from './engine/chessEngine';
 import { engineClient } from './engine/engineClient';
@@ -117,6 +121,9 @@ export default function App() {
   const [botError, setBotError] = useState<string | null>(null);
   const [storageError, setStorageError] = useState<string | null>(null);
   const [hasStorageBackup, setHasStorageBackup] = useState<boolean>(() => hasCorruptBackup());
+  const [preImportSnapshots, setPreImportSnapshots] = useState<PreImportSnapshot[]>(() =>
+    getPreImportSnapshots()
+  );
   const [confirmingBackupRestore, setConfirmingBackupRestore] = useState<{
     raw: string;
     preview: ImportPreviewResult;
@@ -801,11 +808,13 @@ export default function App() {
   const handleRestoreProfilesJson = useCallback(
     (
       rawJson: string,
-      mode: 'merge' | 'replace' = 'merge'
+      mode: 'merge' | 'replace' = 'merge',
+      onCollision: MergeCollisionPolicy = 'keep_current'
     ): { ok: boolean; error?: string } => {
       const res = importProfilesStoreFromJson(rawJson, {
         currentStore: storeRef.current,
         mode,
+        onCollision,
         backupCurrent: true,
       });
       if (!res.ok || !res.store) {
@@ -813,8 +822,27 @@ export default function App() {
       }
       storeRef.current = res.store;
       setProfilesStore(res.store);
+      setPreImportSnapshots(getPreImportSnapshots());
       setStorageError(null);
       setConfirmingBackupRestore(null);
+      const restoredPlayer = getActivePlayerProfile(res.store);
+      const boardToLoad = restoredPlayer.activeGame ?? buildFreshBoardState(restoredPlayer, 'w');
+      loadBoardIntoView(boardToLoad, restoredPlayer);
+      return { ok: true };
+    },
+    [loadBoardIntoView]
+  );
+
+  const handleUndoImport = useCallback(
+    (snapshotId?: string): { ok: boolean; error?: string } => {
+      const res = restorePreImportSnapshot(snapshotId);
+      if (!res.ok || !res.store) {
+        return { ok: false, error: res.error ?? 'Could not restore snapshot.' };
+      }
+      storeRef.current = res.store;
+      setProfilesStore(res.store);
+      setPreImportSnapshots(getPreImportSnapshots());
+      setStorageError(null);
       const restoredPlayer = getActivePlayerProfile(res.store);
       const boardToLoad = restoredPlayer.activeGame ?? buildFreshBoardState(restoredPlayer, 'w');
       loadBoardIntoView(boardToLoad, restoredPlayer);
@@ -1068,11 +1096,13 @@ export default function App() {
           <ProfilesView
             profiles={profilesStore.profiles}
             activeProfileId={profilesStore.activeProfileId}
+            preImportSnapshots={preImportSnapshots}
             onCreateProfile={handleCreateProfile}
             onSelectProfile={handleSelectProfile}
             onRenameProfile={handleRenameProfile}
             onDeleteProfile={handleDeleteProfile}
             onImportBackup={handleRestoreProfilesJson}
+            onUndoImport={handleUndoImport}
             onReturnToBoard={() => setActiveTab('play')}
           />
         )}
@@ -1358,7 +1388,7 @@ export default function App() {
                   onClick={() => {
                     const raw = getCorruptBackupRaw();
                     if (!raw) return;
-                    const preview = previewProfilesImportFromJson(raw);
+                    const preview = previewProfilesImportFromJson(raw, storeRef.current);
                     if (!preview.ok) {
                       setStorageError(preview.error ?? 'Could not parse backup automatically.');
                       return;
@@ -1405,18 +1435,31 @@ export default function App() {
                 Restore {confirmingBackupRestore.preview.profilesCount}{' '}
                 {confirmingBackupRestore.preview.profilesCount === 1 ? 'profile' : 'profiles'} (
                 {confirmingBackupRestore.preview.profileNames.join(', ')})? Current profiles are
-                saved locally before restoring, and this raw backup remains until dismissed.
+                saved to a restorable pre-import snapshot, and this raw backup remains until
+                dismissed.
               </p>
+              {confirmingBackupRestore.preview.conflicts.length > 0 && (
+                <p className="text-[11px] text-[#7DD3FC]">
+                  Matching IDs:{' '}
+                  {confirmingBackupRestore.preview.conflicts
+                    .map((c) => `${c.name} (${c.currentGames} vs ${c.backupGames} games)`)
+                    .join(', ')}
+                </p>
+              )}
               {confirmingBackupRestore.preview.warnings.length > 0 && (
                 <p className="text-[11px] text-[#FDE68A]">
                   Repaired: {confirmingBackupRestore.preview.warnings.join(' ')}
                 </p>
               )}
-              <div className="flex flex-wrap items-center gap-2.5">
+              <div className="flex flex-wrap items-center gap-2">
                 <button
                   type="button"
                   onClick={() => {
-                    const res = handleRestoreProfilesJson(confirmingBackupRestore.raw, 'merge');
+                    const res = handleRestoreProfilesJson(
+                      confirmingBackupRestore.raw,
+                      'merge',
+                      'keep_current'
+                    );
                     if (!res.ok) {
                       setStorageError(res.error ?? 'Could not restore backup automatically.');
                     }
@@ -1425,6 +1468,24 @@ export default function App() {
                 >
                   Merge (Keep Current)
                 </button>
+                {confirmingBackupRestore.preview.conflicts.length > 0 && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const res = handleRestoreProfilesJson(
+                        confirmingBackupRestore.raw,
+                        'merge',
+                        'prefer_backup'
+                      );
+                      if (!res.ok) {
+                        setStorageError(res.error ?? 'Could not restore backup automatically.');
+                      }
+                    }}
+                    className="px-2.5 py-1 bg-[#38BDF8] text-[#0B0F17] font-semibold rounded hover:bg-[#7DD3FC]"
+                  >
+                    Merge (Backup Wins)
+                  </button>
+                )}
                 <button
                   type="button"
                   onClick={() => {
