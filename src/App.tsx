@@ -26,11 +26,13 @@ import {
   importProfilesStoreFromJson,
   loadProfilesStore,
   prepareStatsForNewGame,
+  previewProfilesImportFromJson,
   renamePlayerProfile,
   resetPlayerProfileStats,
   revertRealTimeMoveAdaptation,
   saveProfilesStore,
   updateProfileInStore,
+  type ImportPreviewResult,
 } from './engine/adaptiveSystem';
 import { evaluatePositionWhite } from './engine/chessEngine';
 import { engineClient } from './engine/engineClient';
@@ -93,7 +95,15 @@ export default function App() {
   // Hydrate initial board from active player's saved game (or start fresh at their Career Baseline)
   const [initialBoard] = useState<SavedActiveGame>(() => {
     const initialActive = getActivePlayerProfile(profilesStore);
-    return initialActive.activeGame ?? buildFreshBoardState(initialActive, 'w');
+    if (initialActive.activeGame) {
+      try {
+        new Chess(initialActive.activeGame.fen);
+        return initialActive.activeGame;
+      } catch {
+        return buildFreshBoardState(initialActive, 'w');
+      }
+    }
+    return buildFreshBoardState(initialActive, 'w');
   });
 
   // Core game state machine
@@ -107,6 +117,10 @@ export default function App() {
   const [botError, setBotError] = useState<string | null>(null);
   const [storageError, setStorageError] = useState<string | null>(null);
   const [hasStorageBackup, setHasStorageBackup] = useState<boolean>(() => hasCorruptBackup());
+  const [confirmingBackupRestore, setConfirmingBackupRestore] = useState<{
+    raw: string;
+    preview: ImportPreviewResult;
+  } | null>(null);
   const [isMuted, setIsMuted] = useState<boolean>(false);
   const [boardMode, setBoardMode] = useState<BoardRenderMode>(() => loadBoardMode());
   const [reset3DCameraTick, setReset3DCameraTick] = useState<number>(0);
@@ -423,15 +437,24 @@ export default function App() {
 
       // If it is currently the opponent's turn on the restored board, resume their move automatically
       if (board.gameState === 'PLAYING') {
-        const chess = new Chess(board.fen);
-        if (!chess.isGameOver() && chess.turn() !== board.playerColor) {
-          triggerBotReply(
-            board.fen,
-            board.moves,
-            player.stats.challengeRating,
-            board.playerColor,
-            token
-          );
+        try {
+          const chess = new Chess(board.fen);
+          if (!chess.isGameOver() && chess.turn() !== board.playerColor) {
+            triggerBotReply(
+              board.fen,
+              board.moves,
+              player.stats.challengeRating,
+              board.playerColor,
+              token
+            );
+          }
+        } catch {
+          const cleanBoard = buildFreshBoardState(player, board.playerColor);
+          movesRef.current = cleanBoard.moves;
+          gameStateRef.current = cleanBoard.gameState;
+          setGameState(cleanBoard.gameState);
+          setFen(cleanBoard.fen);
+          setMoves(cleanBoard.moves);
         }
       }
     },
@@ -470,16 +493,20 @@ export default function App() {
     mountResumedRef.current = true;
 
     if (initialBoard.gameState === 'PLAYING') {
-      const chess = new Chess(initialBoard.fen);
-      if (!chess.isGameOver() && chess.turn() !== initialBoard.playerColor) {
-        const currentPlayer = getActivePlayerProfile(storeRef.current);
-        triggerBotReply(
-          initialBoard.fen,
-          initialBoard.moves,
-          currentPlayer.stats.challengeRating,
-          initialBoard.playerColor,
-          sessionTokenRef.current
-        );
+      try {
+        const chess = new Chess(initialBoard.fen);
+        if (!chess.isGameOver() && chess.turn() !== initialBoard.playerColor) {
+          const currentPlayer = getActivePlayerProfile(storeRef.current);
+          triggerBotReply(
+            initialBoard.fen,
+            initialBoard.moves,
+            currentPlayer.stats.challengeRating,
+            initialBoard.playerColor,
+            sessionTokenRef.current
+          );
+        }
+      } catch {
+        // Guarded cleanly; fresh board can be started anytime
       }
     }
   }, [initialBoard, triggerBotReply]);
@@ -489,7 +516,12 @@ export default function App() {
       if (gameState !== 'PLAYING' || isBotThinking || viewPly !== null) return;
 
       const fenBefore = fen;
-      const chess = new Chess(fenBefore);
+      let chess: Chess;
+      try {
+        chess = new Chess(fenBefore);
+      } catch {
+        return;
+      }
       if (chess.turn() !== playerColor) return;
 
       const applied = chess.move({
@@ -767,15 +799,22 @@ export default function App() {
   }, []);
 
   const handleRestoreProfilesJson = useCallback(
-    (rawJson: string): { ok: boolean; error?: string } => {
-      const res = importProfilesStoreFromJson(rawJson);
+    (
+      rawJson: string,
+      mode: 'merge' | 'replace' = 'merge'
+    ): { ok: boolean; error?: string } => {
+      const res = importProfilesStoreFromJson(rawJson, {
+        currentStore: storeRef.current,
+        mode,
+        backupCurrent: true,
+      });
       if (!res.ok || !res.store) {
         return { ok: false, error: res.error ?? 'Backup restore failed.' };
       }
       storeRef.current = res.store;
       setProfilesStore(res.store);
-      setHasStorageBackup(false);
       setStorageError(null);
+      setConfirmingBackupRestore(null);
       const restoredPlayer = getActivePlayerProfile(res.store);
       const boardToLoad = restoredPlayer.activeGame ?? buildFreshBoardState(restoredPlayer, 'w');
       loadBoardIntoView(boardToLoad, restoredPlayer);
@@ -832,7 +871,12 @@ export default function App() {
 
   const handleRetryBotMove = useCallback(() => {
     if (gameState !== 'PLAYING' || isBotThinking) return;
-    const chess = new Chess(fen);
+    let chess: Chess;
+    try {
+      chess = new Chess(fen);
+    } catch {
+      return;
+    }
     if (chess.isGameOver() || chess.turn() === playerColor) return;
     const currentPlayer = getActivePlayerProfile(storeRef.current);
     setBotError(null);
@@ -921,7 +965,13 @@ export default function App() {
   }, [inspectedArrow]);
 
   const material = useMemo(() => computeMaterialSummary(displayedFen), [displayedFen]);
-  const liveTurn = useMemo(() => new Chess(fen).turn() as PieceColor, [fen]);
+  const liveTurn = useMemo(() => {
+    try {
+      return new Chess(fen).turn() as PieceColor;
+    } catch {
+      return playerColor;
+    }
+  }, [fen, playerColor]);
 
   const inGameDelta = profile.challengeRating - gameStartRating;
   const careerClimbTotal = profile.careerRating - profile.startingRating;
@@ -1297,52 +1347,106 @@ export default function App() {
       {hasStorageBackup && !storageError && (
         <div
           role="status"
-          className="fixed bottom-4 right-4 z-50 max-w-md rounded-lg bg-[#171E29] border border-[#F59E0B]/45 px-3.5 py-2.5 text-xs text-[#FDE68A] shadow-[0_12px_30px_rgba(3,7,18,0.55)] flex items-center justify-between gap-3"
+          className="fixed bottom-4 right-4 z-50 max-w-md rounded-lg bg-[#171E29] border border-[#F59E0B]/45 px-3.5 py-2.5 text-xs text-[#FDE68A] shadow-[0_12px_30px_rgba(3,7,18,0.55)] space-y-2"
         >
-          <span>Previous profile data could not be parsed and was backed up locally.</span>
-          <div className="flex items-center gap-2.5 shrink-0">
-            <button
-              type="button"
-              onClick={() => {
-                const raw = getCorruptBackupRaw();
-                if (!raw) return;
-                const res = handleRestoreProfilesJson(raw);
-                if (!res.ok) {
-                  setStorageError(res.error ?? 'Could not restore backup automatically.');
-                }
-              }}
-              className="text-[#10B981] hover:text-[#34D399] font-semibold"
-            >
-              Restore
-            </button>
-            <button
-              type="button"
-              onClick={() => {
-                const raw = getCorruptBackupRaw();
-                if (!raw) return;
-                const blob = new Blob([raw], { type: 'application/json' });
-                const url = URL.createObjectURL(blob);
-                const a = document.createElement('a');
-                a.href = url;
-                a.download = 'simple-chess-backup.json';
-                a.click();
-                URL.revokeObjectURL(url);
-              }}
-              className="text-[#F59E0B] hover:text-[#FBBF24] font-semibold"
-            >
-              Download
-            </button>
-            <button
-              type="button"
-              onClick={() => {
-                clearCorruptBackup();
-                setHasStorageBackup(false);
-              }}
-              className="text-[#CBD5E1] hover:text-white font-semibold"
-            >
-              Dismiss
-            </button>
-          </div>
+          {!confirmingBackupRestore ? (
+            <div className="flex items-center justify-between gap-3">
+              <span>Previous profile data could not be parsed and was backed up locally.</span>
+              <div className="flex items-center gap-2.5 shrink-0">
+                <button
+                  type="button"
+                  onClick={() => {
+                    const raw = getCorruptBackupRaw();
+                    if (!raw) return;
+                    const preview = previewProfilesImportFromJson(raw);
+                    if (!preview.ok) {
+                      setStorageError(preview.error ?? 'Could not parse backup automatically.');
+                      return;
+                    }
+                    setConfirmingBackupRestore({ raw, preview });
+                  }}
+                  className="text-[#10B981] hover:text-[#34D399] font-semibold"
+                >
+                  Restore
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    const raw = getCorruptBackupRaw();
+                    if (!raw) return;
+                    const blob = new Blob([raw], { type: 'application/json' });
+                    const url = URL.createObjectURL(blob);
+                    const a = document.createElement('a');
+                    a.href = url;
+                    a.download = 'simple-chess-backup.json';
+                    a.click();
+                    URL.revokeObjectURL(url);
+                  }}
+                  className="text-[#F59E0B] hover:text-[#FBBF24] font-semibold"
+                >
+                  Download
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    clearCorruptBackup();
+                    setConfirmingBackupRestore(null);
+                    setHasStorageBackup(false);
+                  }}
+                  className="text-[#CBD5E1] hover:text-white font-semibold"
+                >
+                  Dismiss
+                </button>
+              </div>
+            </div>
+          ) : (
+            <div className="space-y-2">
+              <p className="text-[#F8FAFC] leading-relaxed">
+                Restore {confirmingBackupRestore.preview.profilesCount}{' '}
+                {confirmingBackupRestore.preview.profilesCount === 1 ? 'profile' : 'profiles'} (
+                {confirmingBackupRestore.preview.profileNames.join(', ')})? Current profiles are
+                saved locally before restoring, and this raw backup remains until dismissed.
+              </p>
+              {confirmingBackupRestore.preview.warnings.length > 0 && (
+                <p className="text-[11px] text-[#FDE68A]">
+                  Repaired: {confirmingBackupRestore.preview.warnings.join(' ')}
+                </p>
+              )}
+              <div className="flex flex-wrap items-center gap-2.5">
+                <button
+                  type="button"
+                  onClick={() => {
+                    const res = handleRestoreProfilesJson(confirmingBackupRestore.raw, 'merge');
+                    if (!res.ok) {
+                      setStorageError(res.error ?? 'Could not restore backup automatically.');
+                    }
+                  }}
+                  className="px-2.5 py-1 bg-[#10B981] text-[#0B0F17] font-semibold rounded hover:bg-[#34D399]"
+                >
+                  Merge (Keep Current)
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    const res = handleRestoreProfilesJson(confirmingBackupRestore.raw, 'replace');
+                    if (!res.ok) {
+                      setStorageError(res.error ?? 'Could not restore backup automatically.');
+                    }
+                  }}
+                  className="px-2.5 py-1 bg-[#F59E0B] text-[#0B0F17] font-semibold rounded hover:bg-[#FBBF24]"
+                >
+                  Replace All
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setConfirmingBackupRestore(null)}
+                  className="text-[#CBD5E1] hover:text-white"
+                >
+                  Cancel
+                </button>
+              </div>
+            </div>
+          )}
         </div>
       )}
       {storageError && (

@@ -1,6 +1,10 @@
 import React, { useRef, useState } from 'react';
 import { Check, Pencil, Plus, Trash2, Upload, User } from 'lucide-react';
-import { getChallengeStageLabel } from '../engine/adaptiveSystem';
+import {
+  getChallengeStageLabel,
+  previewProfilesImportFromJson,
+  type ImportPreviewResult,
+} from '../engine/adaptiveSystem';
 import type { PlayerProfile } from '../types/chess';
 import { getProfileInitials } from '../utils/chessHelpers';
 
@@ -11,7 +15,10 @@ interface ProfilesViewProps {
   onSelectProfile: (profileId: string) => void;
   onRenameProfile: (profileId: string, newName: string) => void;
   onDeleteProfile: (profileId: string) => void;
-  onImportBackup?: (rawJson: string) => { ok: boolean; error?: string };
+  onImportBackup?: (
+    rawJson: string,
+    mode: 'merge' | 'replace'
+  ) => { ok: boolean; error?: string };
   onReturnToBoard: () => void;
 }
 
@@ -41,6 +48,10 @@ export const ProfilesView: React.FC<ProfilesViewProps> = ({
   const [editingName, setEditingName] = useState('');
   const [deletingId, setDeletingId] = useState<string | null>(null);
   const [importFeedback, setImportFeedback] = useState<string | null>(null);
+  const [pendingImport, setPendingImport] = useState<{
+    rawJson: string;
+    preview: ImportPreviewResult;
+  } | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
 
   const handleFileChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -49,10 +60,32 @@ export const ProfilesView: React.FC<ProfilesViewProps> = ({
     if (!file || !onImportBackup) return;
     try {
       const raw = await file.text();
-      const res = onImportBackup(raw);
-      setImportFeedback(res.ok ? 'Backup restored successfully.' : res.error ?? 'Import failed.');
+      const preview = previewProfilesImportFromJson(raw);
+      if (!preview.ok) {
+        setPendingImport(null);
+        setImportFeedback(preview.error ?? 'Backup file could not be imported.');
+        return;
+      }
+      setImportFeedback(null);
+      setPendingImport({ rawJson: raw, preview });
     } catch {
+      setPendingImport(null);
       setImportFeedback('Could not read the selected file.');
+    }
+  };
+
+  const confirmImport = (mode: 'merge' | 'replace') => {
+    if (!pendingImport || !onImportBackup) return;
+    const res = onImportBackup(pendingImport.rawJson, mode);
+    if (res.ok) {
+      setImportFeedback(
+        mode === 'merge'
+          ? 'Backup merged with existing profiles.'
+          : 'Profiles replaced from backup (previous state backed up locally).'
+      );
+      setPendingImport(null);
+    } else {
+      setImportFeedback(res.error ?? 'Import failed.');
     }
   };
 
@@ -172,6 +205,58 @@ export const ProfilesView: React.FC<ProfilesViewProps> = ({
             </div>
           )}
         </div>
+
+        {pendingImport && (
+          <div
+            role="region"
+            aria-label="Confirm backup import"
+            className="bg-[#111722] border border-[#F59E0B]/40 rounded-xl p-4 sm:p-5 space-y-3"
+          >
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+              <div>
+                <p className="text-sm font-medium text-[#F8FAFC]">
+                  Import {pendingImport.preview.profilesCount}{' '}
+                  {pendingImport.preview.profilesCount === 1 ? 'profile' : 'profiles'}:{' '}
+                  <span className="text-[#F59E0B]">
+                    {pendingImport.preview.profileNames.join(', ')}
+                  </span>
+                </p>
+                <p className="mt-1 text-xs text-[#94A3B8]">
+                  Choose whether to merge with your current saved players or replace them. A
+                  pre-import snapshot of your current data is saved automatically.
+                </p>
+              </div>
+              <div className="flex flex-wrap items-center gap-2 shrink-0">
+                <button
+                  type="button"
+                  onClick={() => confirmImport('merge')}
+                  className="px-3 py-1.5 text-xs font-semibold bg-[#10B981] text-[#0B0F17] rounded-lg hover:bg-[#34D399] transition-colors whitespace-nowrap"
+                >
+                  Merge (Keep Current)
+                </button>
+                <button
+                  type="button"
+                  onClick={() => confirmImport('replace')}
+                  className="px-3 py-1.5 text-xs font-semibold bg-[#F59E0B] text-[#0B0F17] rounded-lg hover:bg-[#FBBF24] transition-colors whitespace-nowrap"
+                >
+                  Replace All
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setPendingImport(null)}
+                  className="px-2.5 py-1.5 text-xs text-[#94A3B8] hover:text-[#F8FAFC] transition-colors"
+                >
+                  Cancel
+                </button>
+              </div>
+            </div>
+            {pendingImport.preview.warnings.length > 0 && (
+              <p className="text-xs text-[#FDE68A] border-t border-slate-300/10 pt-2">
+                Repaired during validation: {pendingImport.preview.warnings.join(' ')}
+              </p>
+            )}
+          </div>
+        )}
 
         <div className="divide-y divide-slate-300/10 border border-slate-300/10 rounded-xl bg-[#171E29] overflow-hidden">
           {profiles.map((player) => {

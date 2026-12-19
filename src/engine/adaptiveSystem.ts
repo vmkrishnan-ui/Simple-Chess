@@ -1,14 +1,21 @@
+import { Chess } from 'chess.js';
 import type {
   AdaptiveProfile,
+  GamePhaseState,
+  GameProgressionPoint,
   GameSummary,
   MistakeDrillItem,
   MoveQuality,
   MoveRecord,
   PieceColor,
+  PieceType,
   PlayerProfile,
   PreMoveRollbackSnapshot,
   ProfilesStore,
+  RatingPoint,
   SavedActiveGame,
+  SkillDimensions,
+  SkillPhase,
   TurningPoint,
   ZpdZone,
 } from '../types/chess';
@@ -23,6 +30,7 @@ import {
 const LEGACY_STORAGE_KEY = 'ascent_chess_profile_v1';
 export const PROFILES_STORAGE_KEY = 'ascent_chess_profiles_v2';
 export const CORRUPT_BACKUP_KEY = 'ascent_chess_profiles_corrupt_backup_v2';
+export const PRE_IMPORT_BACKUP_KEY = 'ascent_chess_pre_import_backup_v2';
 export const STORE_SCHEMA_VERSION = 2;
 export const INITIAL_RATING = 650;
 export const INITIAL_FLOOR = 580;
@@ -31,12 +39,27 @@ export const MAX_RATING = 2300;
 const MAX_TIMELINE_POINTS = 140;
 const INITIAL_RD = 140;
 const MIN_RD = 35;
-const MAX_RD = 150;
+export const MAX_RD = 150;
 export const ZPD_TARGET_ACCURACY = 82;
 
 export interface SaveStoreResult {
   ok: boolean;
   error?: string;
+}
+
+export interface ImportPreviewResult {
+  ok: boolean;
+  store?: ProfilesStore;
+  profilesCount: number;
+  profileNames: string[];
+  warnings: string[];
+  error?: string;
+}
+
+export interface ImportBackupOptions {
+  mode?: 'merge' | 'replace';
+  currentStore?: ProfilesStore | null;
+  backupCurrent?: boolean;
 }
 
 export const PROFILE_ACCENTS = [
@@ -132,49 +155,505 @@ export function createPlayerProfileObject(
   };
 }
 
+function finiteNumber(value: unknown, fallback: number): number {
+  return typeof value === 'number' && Number.isFinite(value) ? value : fallback;
+}
+
+function clamp(value: number, min: number, max: number): number {
+  return Math.max(min, Math.min(max, value));
+}
+
+function isPlainObject(value: unknown): value is Record<string, unknown> {
+  return Boolean(value) && typeof value === 'object' && !Array.isArray(value);
+}
+
+function isValidFen(fen: unknown): fen is string {
+  if (typeof fen !== 'string' || fen.trim().length === 0) return false;
+  try {
+    new Chess(fen);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function isPieceColor(value: unknown): value is PieceColor {
+  return value === 'w' || value === 'b';
+}
+
+function isPieceType(value: unknown): value is PieceType {
+  return (
+    value === 'p' ||
+    value === 'n' ||
+    value === 'b' ||
+    value === 'r' ||
+    value === 'q' ||
+    value === 'k'
+  );
+}
+
+function isGamePhaseState(value: unknown): value is GamePhaseState {
+  return value === 'PLAYING' || value === 'GAME_OVER';
+}
+
+function isSkillPhase(value: unknown): value is SkillPhase {
+  return value === 'opening' || value === 'tactics' || value === 'endgame';
+}
+
+function isMoveQuality(value: unknown): value is MoveQuality {
+  return (
+    value === 'best' ||
+    value === 'strong' ||
+    value === 'inaccuracy' ||
+    value === 'mistake' ||
+    value === 'blunder'
+  );
+}
+
+function isZpdZone(value: unknown): value is ZpdZone {
+  return value === 'consolidating' || value === 'optimal_zpd' || value === 'accelerating';
+}
+
+function sanitizeSkillDimensions(
+  raw: unknown,
+  warnings?: string[],
+  profileLabel?: string
+): SkillDimensions {
+  if (!isPlainObject(raw)) {
+    if (raw !== undefined) {
+      warnings?.push(`Repaired missing skill metrics${profileLabel ? ` for ${profileLabel}` : ''}.`);
+    }
+    return { opening: 50, tactics: 50, endgame: 50, consistency: 50 };
+  }
+  return {
+    opening: clamp(Math.round(finiteNumber(raw.opening, 50)), 0, 99),
+    tactics: clamp(Math.round(finiteNumber(raw.tactics, 50)), 0, 99),
+    endgame: clamp(Math.round(finiteNumber(raw.endgame, 50)), 0, 99),
+    consistency: clamp(Math.round(finiteNumber(raw.consistency, 50)), 0, 99),
+  };
+}
+
+function sanitizeRatingPoint(raw: unknown): RatingPoint | null {
+  if (!isPlainObject(raw)) return null;
+  if (
+    typeof raw.step !== 'number' ||
+    !Number.isFinite(raw.step) ||
+    typeof raw.rating !== 'number' ||
+    !Number.isFinite(raw.rating) ||
+    typeof raw.accuracy !== 'number' ||
+    !Number.isFinite(raw.accuracy) ||
+    typeof raw.label !== 'string'
+  ) {
+    return null;
+  }
+  return {
+    step: raw.step,
+    rating: clamp(Math.round(raw.rating), MIN_RATING, MAX_RATING),
+    accuracy: clamp(Math.round(raw.accuracy), 0, 100),
+    label: raw.label,
+    secondaryRating:
+      typeof raw.secondaryRating === 'number' && Number.isFinite(raw.secondaryRating)
+        ? clamp(Math.round(raw.secondaryRating), MIN_RATING, MAX_RATING)
+        : undefined,
+  };
+}
+
+function sanitizeRatingTimeline(
+  raw: unknown,
+  fallback: RatingPoint[],
+  warnings?: string[],
+  profileLabel?: string
+): RatingPoint[] {
+  if (!Array.isArray(raw)) {
+    if (raw !== undefined) {
+      warnings?.push(`Repaired malformed rating timeline${profileLabel ? ` for ${profileLabel}` : ''}.`);
+    }
+    return fallback;
+  }
+  const clean = raw
+    .map(sanitizeRatingPoint)
+    .filter((pt): pt is RatingPoint => pt !== null)
+    .slice(-MAX_TIMELINE_POINTS);
+  if (clean.length === 0) {
+    if (raw.length > 0) {
+      warnings?.push(`Repaired empty/invalid rating timeline${profileLabel ? ` for ${profileLabel}` : ''}.`);
+    }
+    return fallback;
+  }
+  if (clean.length < raw.length) {
+    warnings?.push(
+      `Removed ${raw.length - clean.length} malformed timeline points${profileLabel ? ` for ${profileLabel}` : ''}.`
+    );
+  }
+  return clean;
+}
+
+function sanitizeTurningPoint(raw: unknown): TurningPoint | undefined {
+  if (!isPlainObject(raw)) return undefined;
+  if (
+    !isValidFen(raw.fenBefore) ||
+    typeof raw.ply !== 'number' ||
+    !Number.isFinite(raw.ply) ||
+    typeof raw.moveNumber !== 'number' ||
+    !Number.isFinite(raw.moveNumber) ||
+    typeof raw.playedSan !== 'string' ||
+    typeof raw.bestSan !== 'string' ||
+    typeof raw.bestFrom !== 'string' ||
+    typeof raw.bestTo !== 'string'
+  ) {
+    return undefined;
+  }
+  return {
+    ply: raw.ply,
+    moveNumber: raw.moveNumber,
+    fenBefore: raw.fenBefore,
+    playedSan: raw.playedSan,
+    bestSan: raw.bestSan,
+    bestFrom: raw.bestFrom,
+    bestTo: raw.bestTo,
+    cpl: clamp(Math.round(finiteNumber(raw.cpl, 0)), 0, 2000),
+    tip: typeof raw.tip === 'string' ? raw.tip : `Consider ${raw.bestSan} in this position.`,
+  };
+}
+
+function sanitizeGameSummary(raw: unknown): GameSummary | null {
+  if (!isPlainObject(raw)) return null;
+  if (
+    !isPieceColor(raw.playerColor) ||
+    (raw.result !== 'win' && raw.result !== 'loss' && raw.result !== 'draw')
+  ) {
+    return null;
+  }
+  const startRating = clamp(Math.round(finiteNumber(raw.startRating, INITIAL_RATING)), MIN_RATING, MAX_RATING);
+  const endRating = clamp(Math.round(finiteNumber(raw.endRating, startRating)), MIN_RATING, MAX_RATING);
+  const peakInGameRating = clamp(
+    Math.round(finiteNumber(raw.peakInGameRating, Math.max(startRating, endRating))),
+    MIN_RATING,
+    MAX_RATING
+  );
+  return {
+    id: typeof raw.id === 'string' && raw.id.length > 0 ? raw.id : `game_${Date.now()}`,
+    completedAt: finiteNumber(raw.completedAt, Date.now()),
+    gameNumber: Math.max(1, Math.round(finiteNumber(raw.gameNumber, 1))),
+    playerColor: raw.playerColor,
+    result: raw.result,
+    endReason: typeof raw.endReason === 'string' ? raw.endReason : 'Completed',
+    movesCount: Math.max(0, Math.round(finiteNumber(raw.movesCount, 0))),
+    accuracy: clamp(Math.round(finiteNumber(raw.accuracy, 70)), 0, 100),
+    startRating,
+    peakInGameRating,
+    endRating,
+    inGameClimb: Math.round(finiteNumber(raw.inGameClimb, Math.max(0, peakInGameRating - startRating))),
+    careerClimb: Math.round(finiteNumber(raw.careerClimb, endRating - startRating)),
+    bestMoves: Math.max(0, Math.round(finiteNumber(raw.bestMoves, 0))),
+    inaccuracies: Math.max(0, Math.round(finiteNumber(raw.inaccuracies, 0))),
+    mistakes: Math.max(0, Math.round(finiteNumber(raw.mistakes, 0))),
+    blunders: Math.max(0, Math.round(finiteNumber(raw.blunders, 0))),
+    turningPoint: sanitizeTurningPoint(raw.turningPoint),
+  };
+}
+
+function sanitizeGameProgressionPoint(raw: unknown): GameProgressionPoint | null {
+  if (!isPlainObject(raw)) return null;
+  if (
+    typeof raw.gameNumber !== 'number' ||
+    !Number.isFinite(raw.gameNumber) ||
+    typeof raw.careerRating !== 'number' ||
+    !Number.isFinite(raw.careerRating) ||
+    typeof raw.peakInGameRating !== 'number' ||
+    !Number.isFinite(raw.peakInGameRating) ||
+    typeof raw.accuracy !== 'number' ||
+    !Number.isFinite(raw.accuracy) ||
+    (raw.result !== 'start' && raw.result !== 'win' && raw.result !== 'loss' && raw.result !== 'draw') ||
+    typeof raw.label !== 'string'
+  ) {
+    return null;
+  }
+  return {
+    gameNumber: raw.gameNumber,
+    careerRating: clamp(Math.round(raw.careerRating), MIN_RATING, MAX_RATING),
+    peakInGameRating: clamp(Math.round(raw.peakInGameRating), MIN_RATING, MAX_RATING),
+    accuracy: clamp(Math.round(raw.accuracy), 0, 100),
+    result: raw.result,
+    label: raw.label,
+  };
+}
+
+function sanitizeDrillItem(raw: unknown): MistakeDrillItem | null {
+  if (!isPlainObject(raw)) return null;
+  if (
+    !isValidFen(raw.fenBefore) ||
+    !isPieceColor(raw.playerColor) ||
+    typeof raw.bestSan !== 'string' ||
+    raw.bestSan.trim().length === 0 ||
+    typeof raw.bestFrom !== 'string' ||
+    raw.bestFrom.trim().length === 0 ||
+    typeof raw.bestTo !== 'string' ||
+    raw.bestTo.trim().length === 0 ||
+    typeof raw.playedSan !== 'string'
+  ) {
+    return null;
+  }
+  return {
+    id:
+      typeof raw.id === 'string' && raw.id.length > 0
+        ? raw.id
+        : `drill_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+    fenBefore: raw.fenBefore,
+    playerColor: raw.playerColor,
+    moveNumber: Math.max(1, Math.round(finiteNumber(raw.moveNumber, 1))),
+    playedSan: raw.playedSan,
+    bestSan: raw.bestSan,
+    bestFrom: raw.bestFrom,
+    bestTo: raw.bestTo,
+    cpl: clamp(Math.round(finiteNumber(raw.cpl, 100)), 0, 2000),
+    coachTip:
+      typeof raw.coachTip === 'string' && raw.coachTip.length > 0
+        ? raw.coachTip
+        : `Consider ${raw.bestSan} in this position.`,
+    phase: isSkillPhase(raw.phase) ? raw.phase : 'tactics',
+    createdAt: finiteNumber(raw.createdAt, Date.now()),
+    easeFactor: clamp(finiteNumber(raw.easeFactor, 2.5), 1.3, 3.5),
+    intervalDays: Math.max(0, finiteNumber(raw.intervalDays, 0)),
+    repetitions: Math.max(0, Math.round(finiteNumber(raw.repetitions, 0))),
+    nextReviewAt: finiteNumber(raw.nextReviewAt, Date.now()),
+    lastReviewedAt:
+      typeof raw.lastReviewedAt === 'number' && Number.isFinite(raw.lastReviewedAt)
+        ? raw.lastReviewedAt
+        : undefined,
+    attempts: Math.max(0, Math.round(finiteNumber(raw.attempts, 0))),
+    solvedCount: Math.max(0, Math.round(finiteNumber(raw.solvedCount, 0))),
+  };
+}
+
+function sanitizeReviewQueue(
+  raw: unknown,
+  warnings?: string[],
+  profileLabel?: string
+): MistakeDrillItem[] {
+  if (!Array.isArray(raw)) {
+    if (raw !== undefined) {
+      warnings?.push(`Repaired malformed drill queue${profileLabel ? ` for ${profileLabel}` : ''}.`);
+    }
+    return [];
+  }
+  const clean = raw
+    .map(sanitizeDrillItem)
+    .filter((item): item is MistakeDrillItem => item !== null);
+  if (clean.length < raw.length) {
+    warnings?.push(
+      `Removed ${raw.length - clean.length} invalid drill position(s)${profileLabel ? ` for ${profileLabel}` : ''}.`
+    );
+  }
+  return clean;
+}
+
+function sanitizeMoveRecord(raw: unknown): MoveRecord | null {
+  if (!isPlainObject(raw)) return null;
+  if (
+    typeof raw.san !== 'string' ||
+    raw.san.trim().length === 0 ||
+    typeof raw.from !== 'string' ||
+    typeof raw.to !== 'string' ||
+    !isPieceColor(raw.color) ||
+    !isPieceType(raw.piece) ||
+    !isValidFen(raw.fenBefore) ||
+    !isValidFen(raw.fenAfter) ||
+    typeof raw.ply !== 'number' ||
+    !Number.isFinite(raw.ply) ||
+    typeof raw.moveNumber !== 'number' ||
+    !Number.isFinite(raw.moveNumber) ||
+    typeof raw.isPlayerMove !== 'boolean'
+  ) {
+    return null;
+  }
+
+  return {
+    id:
+      typeof raw.id === 'string' && raw.id.length > 0
+        ? raw.id
+        : `ply_${raw.ply}_${Date.now()}`,
+    ply: Math.max(1, Math.round(raw.ply)),
+    moveNumber: Math.max(1, Math.round(raw.moveNumber)),
+    color: raw.color,
+    san: raw.san,
+    from: raw.from,
+    to: raw.to,
+    piece: raw.piece,
+    captured: isPieceType(raw.captured) ? raw.captured : undefined,
+    promotion: isPieceType(raw.promotion) ? raw.promotion : undefined,
+    fenBefore: raw.fenBefore,
+    fenAfter: raw.fenAfter,
+    evalCpWhite: finiteNumber(raw.evalCpWhite, 0),
+    isPlayerMove: raw.isPlayerMove,
+    cpl: typeof raw.cpl === 'number' && Number.isFinite(raw.cpl) ? Math.max(0, raw.cpl) : undefined,
+    quality: isMoveQuality(raw.quality) ? raw.quality : undefined,
+    bestMoveSan: typeof raw.bestMoveSan === 'string' ? raw.bestMoveSan : undefined,
+    bestMoveFrom: typeof raw.bestMoveFrom === 'string' ? raw.bestMoveFrom : undefined,
+    bestMoveTo: typeof raw.bestMoveTo === 'string' ? raw.bestMoveTo : undefined,
+    coachTip: typeof raw.coachTip === 'string' ? raw.coachTip : undefined,
+    challengeRatingAfter: clamp(
+      Math.round(finiteNumber(raw.challengeRatingAfter, INITIAL_RATING)),
+      MIN_RATING,
+      MAX_RATING
+    ),
+    ratingDelta: Math.round(finiteNumber(raw.ratingDelta, 0)),
+    // Drop persisted rollbackSnapshots on load/import if malformed, keep if structurally valid
+    rollbackSnapshot:
+      isPlainObject(raw.rollbackSnapshot) &&
+      typeof raw.rollbackSnapshot.challengeRating === 'number' &&
+      isZpdZone(raw.rollbackSnapshot.zpdZone) &&
+      isPlainObject(raw.rollbackSnapshot.skills)
+        ? (raw.rollbackSnapshot as unknown as PreMoveRollbackSnapshot)
+        : undefined,
+  };
+}
+
+function sanitizeActiveGame(
+  raw: unknown,
+  fallbackRating: number,
+  warnings?: string[],
+  profileLabel?: string
+): SavedActiveGame | undefined {
+  if (raw === undefined || raw === null) return undefined;
+  if (!isPlainObject(raw)) {
+    warnings?.push(`Dropped invalid active board object${profileLabel ? ` for ${profileLabel}` : ''}.`);
+    return undefined;
+  }
+
+  if (
+    !isValidFen(raw.fen) ||
+    !isPieceColor(raw.playerColor) ||
+    !isGamePhaseState(raw.gameState) ||
+    !Array.isArray(raw.moves)
+  ) {
+    warnings?.push(
+      `Dropped corrupted active game board${profileLabel ? ` for ${profileLabel}` : ''}.`
+    );
+    return undefined;
+  }
+
+  const sanitizedMoves = raw.moves
+    .map(sanitizeMoveRecord)
+    .filter((m): m is MoveRecord => m !== null);
+  if (sanitizedMoves.length !== raw.moves.length) {
+    warnings?.push(
+      `Dropped active game with invalid move records${profileLabel ? ` for ${profileLabel}` : ''}.`
+    );
+    return undefined;
+  }
+
+  const orientation: PieceColor = isPieceColor(raw.orientation)
+    ? raw.orientation
+    : raw.playerColor;
+  const gameStartRating = clamp(
+    Math.round(finiteNumber(raw.gameStartRating, fallbackRating)),
+    MIN_RATING,
+    MAX_RATING
+  );
+  const peakInGameRating = clamp(
+    Math.round(finiteNumber(raw.peakInGameRating, gameStartRating)),
+    MIN_RATING,
+    MAX_RATING
+  );
+  const defaultSparkline: RatingPoint[] = [
+    {
+      step: 0,
+      rating: gameStartRating,
+      accuracy: 74,
+      label: 'Start',
+    },
+  ];
+  const sessionSparkline = sanitizeRatingTimeline(
+    raw.sessionSparkline,
+    defaultSparkline,
+    warnings,
+    profileLabel
+  );
+
+  return {
+    fen: raw.fen,
+    playerColor: raw.playerColor,
+    orientation,
+    moves: sanitizedMoves,
+    evalCpWhite:
+      typeof raw.evalCpWhite === 'number' && Number.isFinite(raw.evalCpWhite)
+        ? raw.evalCpWhite
+        : undefined,
+    gameStartRating,
+    peakInGameRating,
+    sessionSparkline,
+    gameState: raw.gameState,
+    lastCompletedSummary: sanitizeGameSummary(raw.lastCompletedSummary),
+  };
+}
+
 /**
- * Ensures older or partial saved profiles cleanly adopt all dual-layer progression fields.
+ * Ensures older or partial saved profiles cleanly adopt all dual-layer progression fields
+ * and rejects or repairs any malformed nested structures.
  */
-function normalizeAdaptiveStats(raw: Partial<AdaptiveProfile> & { experienceFloor?: number }): AdaptiveProfile {
+function normalizeAdaptiveStats(
+  raw: Partial<AdaptiveProfile> & { experienceFloor?: number },
+  warnings?: string[],
+  profileLabel?: string
+): AdaptiveProfile {
   const base = createInitialAdaptiveStats();
-  const careerRating =
-    typeof raw.careerRating === 'number'
-      ? raw.careerRating
-      : typeof raw.challengeRating === 'number'
-        ? raw.challengeRating
-        : base.careerRating;
-  const inGameDelta = typeof raw.inGameDelta === 'number' ? raw.inGameDelta : 0;
-  const careerFloor =
-    typeof raw.careerFloor === 'number'
+  const careerRating = clamp(
+    Math.round(
+      typeof raw.careerRating === 'number' && Number.isFinite(raw.careerRating)
+        ? raw.careerRating
+        : typeof raw.challengeRating === 'number' && Number.isFinite(raw.challengeRating)
+          ? raw.challengeRating
+          : base.careerRating
+    ),
+    MIN_RATING,
+    MAX_RATING
+  );
+  const inGameDelta = Math.round(finiteNumber(raw.inGameDelta, 0));
+  const rawFloor =
+    typeof raw.careerFloor === 'number' && Number.isFinite(raw.careerFloor)
       ? raw.careerFloor
-      : typeof raw.experienceFloor === 'number'
+      : typeof raw.experienceFloor === 'number' && Number.isFinite(raw.experienceFloor)
         ? raw.experienceFloor
         : base.careerFloor;
+  const careerFloor = clamp(Math.round(rawFloor), INITIAL_FLOOR, MAX_RATING);
   const challengeRating = Math.max(
     careerFloor,
     Math.min(MAX_RATING, careerRating + inGameDelta)
   );
 
   const gameHistory = Array.isArray(raw.gameHistory)
-    ? raw.gameHistory.map((g, idx, arr) => ({
-        ...g,
-        gameNumber: g.gameNumber ?? arr.length - idx,
-        peakInGameRating: g.peakInGameRating ?? Math.max(g.startRating, g.endRating),
-        inGameClimb: g.inGameClimb ?? Math.max(0, (g.peakInGameRating ?? g.endRating) - g.startRating),
-        careerClimb: g.careerClimb ?? g.endRating - g.startRating,
-      }))
+    ? raw.gameHistory
+        .map(sanitizeGameSummary)
+        .filter((g): g is GameSummary => g !== null)
+        .map((g, idx, arr) => ({
+          ...g,
+          gameNumber: g.gameNumber ?? arr.length - idx,
+          peakInGameRating: g.peakInGameRating ?? Math.max(g.startRating, g.endRating),
+          inGameClimb:
+            g.inGameClimb ?? Math.max(0, (g.peakInGameRating ?? g.endRating) - g.startRating),
+          careerClimb: g.careerClimb ?? g.endRating - g.startRating,
+        }))
     : [];
 
   let gameProgressionTimeline = Array.isArray(raw.gameProgressionTimeline)
     ? raw.gameProgressionTimeline
+        .map(sanitizeGameProgressionPoint)
+        .filter((pt): pt is GameProgressionPoint => pt !== null)
     : [];
+
+  const startingRating = clamp(
+    Math.round(finiteNumber(raw.startingRating, INITIAL_RATING)),
+    MIN_RATING,
+    MAX_RATING
+  );
 
   if (gameProgressionTimeline.length === 0) {
     gameProgressionTimeline = [
       {
         gameNumber: 0,
-        careerRating: raw.startingRating ?? INITIAL_RATING,
-        peakInGameRating: raw.startingRating ?? INITIAL_RATING,
+        careerRating: startingRating,
+        peakInGameRating: startingRating,
         accuracy: 68,
         result: 'start',
         label: 'Start',
@@ -190,11 +669,15 @@ function normalizeAdaptiveStats(raw: Partial<AdaptiveProfile> & { experienceFloo
     ];
   }
 
-  let reviewQueue: MistakeDrillItem[] = Array.isArray(raw.reviewQueue) ? raw.reviewQueue : [];
-  if (!Array.isArray(raw.reviewQueue) && gameHistory.length > 0) {
+  let reviewQueue: MistakeDrillItem[] = Array.isArray(raw.reviewQueue)
+    ? sanitizeReviewQueue(raw.reviewQueue, warnings, profileLabel)
+    : [];
+  if (raw.reviewQueue !== undefined && !Array.isArray(raw.reviewQueue)) {
+    warnings?.push(`Repaired non-array drill queue${profileLabel ? ` for ${profileLabel}` : ''}.`);
+  } else if (!Array.isArray(raw.reviewQueue) && gameHistory.length > 0) {
     // Backfill spaced-repetition drills from existing saved turning points
     for (const game of gameHistory) {
-      if (game.turningPoint) {
+      if (game.turningPoint && isValidFen(game.turningPoint.fenBefore)) {
         const tp = game.turningPoint;
         reviewQueue = enqueueMistakeDrill(
           reviewQueue,
@@ -216,64 +699,103 @@ function normalizeAdaptiveStats(raw: Partial<AdaptiveProfile> & { experienceFloo
     }
   }
 
-  const totalMoves = typeof raw.totalMovesPlayed === 'number' ? raw.totalMovesPlayed : 0;
+  const totalMoves = Math.max(0, Math.round(finiteNumber(raw.totalMovesPlayed, 0)));
   const ratingDeviation =
-    typeof raw.ratingDeviation === 'number'
+    typeof raw.ratingDeviation === 'number' && Number.isFinite(raw.ratingDeviation)
       ? Math.max(MIN_RD, Math.min(MAX_RD, raw.ratingDeviation))
       : Math.max(MIN_RD, Math.round(INITIAL_RD - Math.min(95, totalMoves * 0.55)));
-  const rollingAccuracy =
-    typeof raw.rollingAccuracy === 'number' ? raw.rollingAccuracy : base.rollingAccuracy;
-  const zpdZone = raw.zpdZone ?? classifyZpdZone(rollingAccuracy);
+  const rollingAccuracy = clamp(
+    Math.round(finiteNumber(raw.rollingAccuracy, base.rollingAccuracy)),
+    5,
+    100
+  );
+  const rollingCpl = clamp(Math.round(finiteNumber(raw.rollingCpl, base.rollingCpl)), 0, 600);
+  const zpdZone = isZpdZone(raw.zpdZone) ? raw.zpdZone : classifyZpdZone(rollingAccuracy);
+  const skills = sanitizeSkillDimensions(raw.skills, warnings, profileLabel);
+  const ratingTimeline = sanitizeRatingTimeline(
+    raw.ratingTimeline,
+    base.ratingTimeline,
+    warnings,
+    profileLabel
+  );
 
   return {
-    ...base,
-    ...raw,
     careerRating,
-    startingRating: raw.startingRating ?? INITIAL_RATING,
+    startingRating,
     careerFloor,
     inGameDelta,
     challengeRating,
     ratingDeviation,
     zpdZone,
-    peakRating: Math.max(raw.peakRating ?? challengeRating, challengeRating),
-    ratingTimeline:
-      Array.isArray(raw.ratingTimeline) && raw.ratingTimeline.length > 0
-        ? raw.ratingTimeline
-        : base.ratingTimeline,
+    peakRating: clamp(
+      Math.round(Math.max(finiteNumber(raw.peakRating, challengeRating), challengeRating)),
+      MIN_RATING,
+      MAX_RATING
+    ),
+    totalMovesPlayed: totalMoves,
+    totalGamesPlayed: Math.max(0, Math.round(finiteNumber(raw.totalGamesPlayed, 0))),
+    wins: Math.max(0, Math.round(finiteNumber(raw.wins, 0))),
+    losses: Math.max(0, Math.round(finiteNumber(raw.losses, 0))),
+    draws: Math.max(0, Math.round(finiteNumber(raw.draws, 0))),
+    currentStreak: Math.max(0, Math.round(finiteNumber(raw.currentStreak, 0))),
+    rollingAccuracy,
+    rollingCpl,
+    skills,
+    ratingTimeline,
     gameProgressionTimeline,
     gameHistory,
     reviewQueue,
   };
 }
 
-function normalizeProfilesPayload(parsed: Partial<ProfilesStore>): ProfilesStore | null {
-  if (!Array.isArray(parsed.profiles) || parsed.profiles.length === 0) {
+function normalizeProfilesPayload(
+  parsed: Partial<ProfilesStore>,
+  warnings?: string[],
+  requireProfileShape = false
+): ProfilesStore | null {
+  if (!isPlainObject(parsed) || !Array.isArray(parsed.profiles) || parsed.profiles.length === 0) {
     return null;
   }
 
   const normalizedProfiles: PlayerProfile[] = [];
   for (let idx = 0; idx < parsed.profiles.length; idx++) {
     const rawProfile = parsed.profiles[idx];
-    if (!rawProfile || typeof rawProfile !== 'object') continue;
+    if (!isPlainObject(rawProfile)) continue;
+
+    const hasName = typeof rawProfile.name === 'string' && rawProfile.name.trim().length > 0;
+    const hasStatsObject = isPlainObject(rawProfile.stats);
+    if (requireProfileShape && !hasName && !hasStatsObject) {
+      continue;
+    }
+
     const id =
       typeof rawProfile.id === 'string' && rawProfile.id.trim().length > 0
         ? rawProfile.id
         : makeProfileId();
-    const name =
-      typeof rawProfile.name === 'string' && rawProfile.name.trim().length > 0
-        ? rawProfile.name.trim()
-        : `Player ${idx + 1}`;
+    const name = hasName ? (rawProfile.name as string).trim() : `Player ${idx + 1}`;
+    const stats = normalizeAdaptiveStats(
+      hasStatsObject ? (rawProfile.stats as Partial<AdaptiveProfile>) : {},
+      warnings,
+      name
+    );
+    const activeGame = sanitizeActiveGame(
+      rawProfile.activeGame,
+      stats.challengeRating,
+      warnings,
+      name
+    );
+
     normalizedProfiles.push({
-      ...rawProfile,
       id,
       name,
-      accentColor: rawProfile.accentColor || PROFILE_ACCENTS[idx % PROFILE_ACCENTS.length],
-      createdAt: typeof rawProfile.createdAt === 'number' ? rawProfile.createdAt : Date.now(),
-      lastPlayedAt:
-        typeof rawProfile.lastPlayedAt === 'number' ? rawProfile.lastPlayedAt : Date.now(),
-      stats: normalizeAdaptiveStats(
-        rawProfile.stats && typeof rawProfile.stats === 'object' ? rawProfile.stats : {}
-      ),
+      accentColor:
+        typeof rawProfile.accentColor === 'string' && rawProfile.accentColor.trim().length > 0
+          ? rawProfile.accentColor
+          : PROFILE_ACCENTS[idx % PROFILE_ACCENTS.length],
+      createdAt: finiteNumber(rawProfile.createdAt, Date.now()),
+      lastPlayedAt: finiteNumber(rawProfile.lastPlayedAt, Date.now()),
+      stats,
+      activeGame,
     });
   }
 
@@ -389,39 +911,150 @@ export function clearCorruptBackup(): void {
   }
 }
 
-export function importProfilesStoreFromJson(rawJson: string): {
-  ok: boolean;
-  store?: ProfilesStore;
-  error?: string;
-} {
+function savePreImportBackup(currentStore?: ProfilesStore | null): void {
+  if (typeof window === 'undefined' || !window.localStorage) return;
+  try {
+    if (currentStore && Array.isArray(currentStore.profiles) && currentStore.profiles.length > 0) {
+      window.localStorage.setItem(PRE_IMPORT_BACKUP_KEY, JSON.stringify(currentStore));
+      return;
+    }
+    const existingRaw = window.localStorage.getItem(PROFILES_STORAGE_KEY);
+    if (existingRaw) {
+      window.localStorage.setItem(PRE_IMPORT_BACKUP_KEY, existingRaw);
+    }
+  } catch {
+    // Ignore backup quota errors
+  }
+}
+
+function readExistingStoreForMerge(explicitCurrent?: ProfilesStore | null): ProfilesStore | null {
+  if (explicitCurrent && Array.isArray(explicitCurrent.profiles) && explicitCurrent.profiles.length > 0) {
+    return explicitCurrent;
+  }
+  if (typeof window === 'undefined' || !window.localStorage) return null;
+  try {
+    const raw = window.localStorage.getItem(PROFILES_STORAGE_KEY);
+    if (!raw) return null;
+    return normalizeProfilesPayload(JSON.parse(raw) as Partial<ProfilesStore>);
+  } catch {
+    return null;
+  }
+}
+
+function mergeProfilesStores(existing: ProfilesStore, incoming: ProfilesStore): ProfilesStore {
+  const incomingById = new Map(incoming.profiles.map((p) => [p.id, p]));
+  const merged: PlayerProfile[] = existing.profiles.map((p) => {
+    const match = incomingById.get(p.id);
+    if (match) {
+      incomingById.delete(p.id);
+      return match;
+    }
+    return p;
+  });
+
+  for (const profile of incoming.profiles) {
+    if (incomingById.has(profile.id)) {
+      merged.push(profile);
+    }
+  }
+
+  return {
+    schemaVersion: STORE_SCHEMA_VERSION,
+    activeProfileId: incoming.activeProfileId,
+    profiles: merged,
+  };
+}
+
+export function previewProfilesImportFromJson(rawJson: string): ImportPreviewResult {
   try {
     const parsed = JSON.parse(rawJson) as unknown;
-    if (!parsed || typeof parsed !== 'object') {
-      return { ok: false, error: 'Backup JSON does not contain valid profile data.' };
+    if (!isPlainObject(parsed)) {
+      return {
+        ok: false,
+        profilesCount: 0,
+        profileNames: [],
+        warnings: [],
+        error: 'Backup JSON does not contain valid profile data.',
+      };
     }
 
-    let candidate: ProfilesStore | null = normalizeProfilesPayload(parsed as Partial<ProfilesStore>);
+    const warnings: string[] = [];
+    let candidate: ProfilesStore | null = normalizeProfilesPayload(
+      parsed as Partial<ProfilesStore>,
+      warnings,
+      true
+    );
 
     // Also allow importing a single profile object if provided
-    if (!candidate && 'stats' in parsed && typeof (parsed as PlayerProfile).stats === 'object') {
-      candidate = normalizeProfilesPayload({
-        profiles: [parsed as PlayerProfile],
-      });
+    if (!candidate && isPlainObject(parsed.stats)) {
+      candidate = normalizeProfilesPayload(
+        { profiles: [parsed as unknown as PlayerProfile] },
+        warnings,
+        true
+      );
     }
 
     if (!candidate) {
-      return { ok: false, error: 'No recoverable player profiles found in backup JSON.' };
+      return {
+        ok: false,
+        profilesCount: 0,
+        profileNames: [],
+        warnings,
+        error: 'No recoverable player profiles found in backup JSON.',
+      };
     }
 
-    const saved = saveProfilesStore(candidate);
-    if (!saved.ok) {
-      return { ok: false, error: saved.error };
-    }
-    clearCorruptBackup();
-    return { ok: true, store: candidate };
+    return {
+      ok: true,
+      store: candidate,
+      profilesCount: candidate.profiles.length,
+      profileNames: candidate.profiles.map((p) => p.name),
+      warnings,
+    };
   } catch {
-    return { ok: false, error: 'Backup file could not be parsed as valid JSON.' };
+    return {
+      ok: false,
+      profilesCount: 0,
+      profileNames: [],
+      warnings: [],
+      error: 'Backup file could not be parsed as valid JSON.',
+    };
   }
+}
+
+export function importProfilesStoreFromJson(
+  rawJson: string,
+  options: ImportBackupOptions = {}
+): {
+  ok: boolean;
+  store?: ProfilesStore;
+  warnings?: string[];
+  error?: string;
+} {
+  const preview = previewProfilesImportFromJson(rawJson);
+  if (!preview.ok || !preview.store) {
+    return { ok: false, error: preview.error, warnings: preview.warnings };
+  }
+
+  const mode = options.mode ?? 'merge';
+  const existingStore = readExistingStoreForMerge(options.currentStore);
+
+  if (options.backupCurrent !== false) {
+    savePreImportBackup(existingStore);
+  }
+
+  const finalStore =
+    mode === 'merge' && existingStore
+      ? mergeProfilesStores(existingStore, preview.store)
+      : preview.store;
+
+  const saved = saveProfilesStore(finalStore);
+  if (!saved.ok) {
+    return { ok: false, error: saved.error };
+  }
+
+  // Note: do NOT clear CORRUPT_BACKUP_KEY automatically here; let the user explicitly dismiss it.
+  return { ok: true, store: finalStore, warnings: preview.warnings };
 }
 
 export function getActivePlayerProfile(store: ProfilesStore): PlayerProfile {

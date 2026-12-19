@@ -1,20 +1,26 @@
 import { beforeEach, describe, expect, it } from 'vitest';
 import {
   applyRealTimeMoveAdaptation,
+  clearCorruptBackup,
   computeEarnedCareerFloor,
   CORRUPT_BACKUP_KEY,
   cplToAccuracy,
   createInitialAdaptiveStats,
+  createPlayerProfileObject,
   finalizeGameInProfile,
   importProfilesStoreFromJson,
   INITIAL_FLOOR,
   INITIAL_RATING,
   loadProfilesStore,
+  PRE_IMPORT_BACKUP_KEY,
+  previewProfilesImportFromJson,
   PROFILES_STORAGE_KEY,
   revertRealTimeMoveAdaptation,
   saveProfilesStore,
+  STORE_SCHEMA_VERSION,
   ZPD_TARGET_ACCURACY,
 } from '../adaptiveSystem';
+import { Chess } from 'chess.js';
 import type { MoveRecord } from '../../types/chess';
 
 function createMemoryStorage() {
@@ -270,13 +276,142 @@ describe('Adaptive difficulty & persistence invariants', () => {
     expect(saveRes.error).toBeTruthy();
     window.localStorage.setItem = origSetItem;
 
-    // Backup JSON import restores valid profiles and clears corrupt backup key
+    // Backup JSON import restores valid profiles while retaining corrupt backup until user dismisses
     const restored = importProfilesStoreFromJson(JSON.stringify({
       activeProfileId: loaded.activeProfileId,
       profiles: [{ ...loaded.profiles[0], name: 'Recovered Player' }],
     }));
     expect(restored.ok).toBe(true);
     expect(restored.store?.profiles[0].name).toBe('Recovered Player');
+    expect(window.localStorage.getItem(CORRUPT_BACKUP_KEY)).toBe(corruptRaw);
+
+    clearCorruptBackup();
     expect(window.localStorage.getItem(CORRUPT_BACKUP_KEY)).toBeNull();
+  });
+
+  it('sanitizes malformed activeGame FENs, null skills, bad drill FENs, and non-array timelines on load and import', () => {
+    const validDrillFen = 'rnbqkbnr/pppppppp/8/8/4P3/8/PPPP1PPP/RNBQKBNR b KQkq - 0 1';
+    const malformedPayload = {
+      schemaVersion: STORE_SCHEMA_VERSION,
+      activeProfileId: 'malformed_1',
+      profiles: [
+        {
+          id: 'malformed_1',
+          name: 'Edge Case Player',
+          stats: {
+            careerRating: 900,
+            skills: null,
+            ratingTimeline: 'not-an-array',
+            reviewQueue: [
+              {
+                id: 'bad_drill',
+                fenBefore: 'not-a-valid-fen',
+                playerColor: 'w',
+                moveNumber: 2,
+                playedSan: 'Qh5',
+                bestSan: 'Nf3',
+                bestFrom: 'g1',
+                bestTo: 'f3',
+                cpl: 120,
+                coachTip: 'Develop knights.',
+                phase: 'opening',
+                createdAt: 1000,
+                easeFactor: 2.5,
+                intervalDays: 1,
+                repetitions: 0,
+                nextReviewAt: 1000,
+                attempts: 0,
+                solvedCount: 0,
+              },
+              {
+                id: 'good_drill',
+                fenBefore: validDrillFen,
+                playerColor: 'b',
+                moveNumber: 1,
+                playedSan: 'f6',
+                bestSan: 'e5',
+                bestFrom: 'e7',
+                bestTo: 'e5',
+                cpl: 140,
+                coachTip: 'Control the center.',
+                phase: 'opening',
+                createdAt: 1000,
+                easeFactor: 2.5,
+                intervalDays: 1,
+                repetitions: 0,
+                nextReviewAt: 1000,
+                attempts: 0,
+                solvedCount: 0,
+              },
+            ],
+          },
+          activeGame: {
+            fen: 'garbage',
+            playerColor: 'w',
+            orientation: 'w',
+            moves: 'not-an-array',
+            gameState: 'PLAYING',
+          },
+        },
+      ],
+    };
+
+    const preview = previewProfilesImportFromJson(JSON.stringify(malformedPayload));
+    expect(preview.ok).toBe(true);
+    expect(preview.warnings.length).toBeGreaterThanOrEqual(3);
+
+    const imported = importProfilesStoreFromJson(JSON.stringify(malformedPayload));
+    expect(imported.ok).toBe(true);
+    const p = imported.store!.profiles[0];
+    expect(p.activeGame).toBeUndefined();
+    expect(p.stats.skills.opening).toBe(50);
+    expect(Array.isArray(p.stats.ratingTimeline)).toBe(true);
+    expect(p.stats.ratingTimeline.length).toBeGreaterThan(0);
+    expect(p.stats.reviewQueue.length).toBe(1);
+    expect(() => new Chess(p.stats.reviewQueue[0].fenBefore)).not.toThrow();
+
+    // Same deep sanitization protects direct localStorage loads
+    window.localStorage.setItem(PROFILES_STORAGE_KEY, JSON.stringify(malformedPayload));
+    const reloaded = loadProfilesStore();
+    expect(reloaded.profiles[0].activeGame).toBeUndefined();
+    expect(reloaded.profiles[0].stats.skills.opening).toBe(50);
+    expect(reloaded.profiles[0].stats.reviewQueue.length).toBe(1);
+  });
+
+  it('snapshots existing profiles before import and preserves existing data in merge mode', () => {
+    const existingProfile = createPlayerProfileObject('MyRealProgress', 0);
+    existingProfile.stats.careerRating = 1350;
+    const existingStore = {
+      schemaVersion: STORE_SCHEMA_VERSION,
+      activeProfileId: existingProfile.id,
+      profiles: [existingProfile],
+    };
+    saveProfilesStore(existingStore);
+
+    const backupProfile = createPlayerProfileObject('FromBackup', 1);
+    const backupJson = JSON.stringify({
+      schemaVersion: STORE_SCHEMA_VERSION,
+      activeProfileId: backupProfile.id,
+      profiles: [backupProfile],
+    });
+
+    // Preview must NOT overwrite existing localStorage
+    const preview = previewProfilesImportFromJson(backupJson);
+    expect(preview.ok).toBe(true);
+    expect(JSON.parse(window.localStorage.getItem(PROFILES_STORAGE_KEY)!).profiles).toHaveLength(1);
+    expect(window.localStorage.getItem(PRE_IMPORT_BACKUP_KEY)).toBeNull();
+
+    // Default merge preserves both profiles and records a pre-import snapshot
+    const merged = importProfilesStoreFromJson(backupJson, {
+      currentStore: existingStore,
+      mode: 'merge',
+    });
+    expect(merged.ok).toBe(true);
+    expect(merged.store?.profiles.map((p) => p.name)).toContain('MyRealProgress');
+    expect(merged.store?.profiles.map((p) => p.name)).toContain('FromBackup');
+
+    const preImportRaw = window.localStorage.getItem(PRE_IMPORT_BACKUP_KEY);
+    expect(preImportRaw).toBeTruthy();
+    expect(JSON.parse(preImportRaw!).profiles[0].name).toBe('MyRealProgress');
   });
 });
